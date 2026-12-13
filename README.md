@@ -8,6 +8,8 @@ It also feeds your **LED wall / projector** through a full-screen output, and sh
 - **A real Mac app** for Apple Silicon (Mac mini, MacBook, iMac) that runs happily alongside **LightKey**.
 - **Add fixtures in a few clicks**: pick what it is, how many, and where it hangs. The app works out the DMX addresses.
 - **See it before Sunday**: the 3D Stage View shows your stage with every fixture lit by the media.
+- **Layers**: e.g. a background on the LED wall while the pixel sticks run their own look.
+- **Run it from LightKey**: LightKey cues can trigger clips, fade layers and set the master over sACN.
 - **Saves automatically**: clips, fixtures and settings are kept in `~/Documents/EZ Media Server`.
 
 ---
@@ -49,6 +51,34 @@ Both apps can run on the same Mac and the same lighting network:
   and keeps the display awake.
 - A good split: **LightKey runs your cues and moving lights; EZ Media Server turns video into colour on the pixel
   fixtures and LED wall.**
+
+### Control EZ Media Server from LightKey (sACN input)
+
+Let one operator run everything from LightKey: its cues pick clips and fade layers in EZ Media Server.
+
+1. In EZ Media Server → **Settings → sACN Control Input**, tick **Let a lighting console control EZ Media Server**.
+   Pick a **control universe** that nothing else uses (default **100**) and a start address (default **1**).
+2. In LightKey, add a generic/custom fixture with **11 channels** at that universe and address, and make sure that
+   universe is output over **sACN**. With both apps on the same Mac, multicast works. Otherwise send it to the Mac's IP address.
+3. The status turns green ("Receiving from …") and the top bar shows **⇄ LightKey**.
+
+| Channel | Does | Values |
+|---|---|---|
+| 1 | Master intensity | 0–255 = 0–100 % |
+| 2 | Fade time | 0–255 = 0–10 seconds |
+| 3 | Speed | 0 = 10 %, 128 = 100 %, 255 = 300 % |
+| 4 | Layer 1 clip | 0 = clear the layer, 1, 2, 3 … = that clip (numbers are shown on the clips) |
+| 5 | Layer 1 opacity | 0–255 = 0–100 % |
+| 6 / 7 | Layer 2 clip / opacity | |
+| 8 / 9 | Layer 3 clip / opacity | |
+| 10 / 11 | Layer 4 clip / opacity | |
+
+For example, a LightKey cue "Worship" that sets channel 4 to **1** and channel 6 to **3** puts clip 1 on the Background layer
+and clip 3 on layer 2.
+
+A channel does something only when its value **changes**, so the buttons and sliders in EZ Media Server keep working
+too: whichever moved last wins. When LightKey starts sending, its first values are just noted, so nothing jumps
+when you connect. Settings shows a live monitor of every control channel and what it's currently selecting.
 
 ---
 
@@ -102,7 +132,21 @@ Drag to orbit, scroll to zoom, right-drag to pan, or use **Front / Side / Top**.
 
 ## 4. Run the show (Show tab)
 
-- **Clips:** click to go live with a crossfade (**Fade Time**). Keys **1–9** trigger the first nine clips.
+### Layers
+The Show tab is a stack of **layers**, top to bottom like Resolume (Layer 1 is the bottom). Each layer plays one clip at a time with its
+own crossfade, then the layers are mixed together:
+
+- **Opacity** and **blend mode** (Normal, Add, Screen, Multiply) for each layer.
+- **🖥 On LED wall / 💡 Lights only:** a layer can be left off the Output Window. A new show starts with
+  **Background** (on the LED wall) and **Lights only** (not on the wall), so the pixel sticks can run their own look
+  without it appearing on the screen.
+- **Fixtures choose what they follow** (fixture settings → *Follows*): *All layers* (the full mix) or one specific layer.
+  A fixture that follows a layer is also dimmed by that layer's opacity and the master.
+- ■ fades a layer out. ▲▼ reorder layers. Click a layer to select it, and new clips are added to the selected layer.
+  Drag clips between layers.
+
+### Clips
+- **Clips:** click to go live on their layer with a crossfade (**Fade Time**). Keys **1–9** trigger clips on the selected layer.
   - **＋ Video / Image:** upload MP4/MOV/WebM or images, or drag files onto the clips area (stored in `~/Documents/EZ Media Server/Media`).
   - **＋ Live Input:** cameras and HDMI/SDI capture cards (Blackmagic, Elgato, Magewell…).
   - **＋ Color Effect:** built-in looks with no media needed (wash, breathe, twinkle, rising glow, candle, rainbow…).
@@ -136,6 +180,7 @@ Add a **Video Screen** fixture to see the wall in the Stage View.
                                             ▼
                                      server.js (Node, inside the app)
                                        • sACN E1.31 packets, multicast / unicast UDP :5568
+                                       • listens for a control universe (LightKey)
                                        • keep-alive resend once per second
                                             ▼
                               Pixel controllers, DMX nodes, fixtures
@@ -148,6 +193,7 @@ Add a **Video Screen** fixture to see the wall in the Stage View.
 | `public/js/engine.js` | Video/image/live-input/effect playback and crossfades |
 | `public/js/mapper.js` | Pixel mapping and DMX patching (unit-tested) |
 | `public/js/library.js` | Built-in fixture profiles |
+| `public/js/control.js` | sACN control input → actions (unit-tested) |
 | `public/js/visualizer.js` | 3D stage view |
 | `public/js/app.js` | User interface |
 
@@ -158,5 +204,5 @@ Third-party: [three.js](https://threejs.org) (MIT) is bundled in `public/vendor/
 
 ## Ideas for later
 
-Art-Net output, NDI input, multiple layers, setlists/cue lists, MIDI/OSC control (ProPresenter, Stream Deck, LightKey triggers),
+Art-Net output and input, NDI input, setlists/cue lists, MIDI/OSC control (ProPresenter, Stream Deck), per-layer effects,
 audio-reactive effects, and a signed and notarized build (needs an Apple Developer account).

@@ -6,7 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { exec } = require('child_process');
-const { SacnSender } = require('./lib/sacn');
+const { SacnSender, SacnReceiver } = require('./lib/sacn');
 const { handleUpgrade } = require('./lib/websocket');
 
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -28,6 +28,7 @@ function startServer(opts = {}) {
   const SHOW_FILE = path.join(DATA_DIR, 'show.json');
   for (const d of [MEDIA_DIR, DATA_DIR]) fs.mkdirSync(d, { recursive: true });
   const sacn = new SacnSender();
+  const sacnIn = new SacnReceiver(sacn.cid); // ignores our own output
 
   // ---------- helpers ----------
   function sendJson(res, code, obj) {
@@ -177,17 +178,29 @@ function startServer(opts = {}) {
           try {
             const data = JSON.parse(msg);
             if (data.type === 'config' && data.sacn) sacn.configure(data.sacn);
+          if (data.type === 'config' && data.control) sacnIn.configure({ ...data.control, interfaceIp: data.sacn?.interfaceIp ?? sacnIn.config.interfaceIp });
           } catch (e) { /* ignore bad message */ }
         }
       });
     });
   });
 
+  // Forward incoming control DMX to the page.
+  let pendingIn = null, inTimer = null;
+  const flushIn = () => {
+    inTimer = null;
+    if (!pendingIn) return;
+    const msg = JSON.stringify({ type: 'dmxin', universe: sacnIn.config.universe, source: pendingIn.name, data: [...pendingIn.data] });
+    pendingIn = null;
+    for (const c of clients) c.send(msg);
+  };
+  sacnIn.on('dmx', (cur) => { pendingIn = cur; if (!inTimer) inTimer = setTimeout(flushIn, 10); });
+
   let lastCount = 0;
   const statusTimer = setInterval(() => {
     const pps = sacn.packetsSent - lastCount;
     lastCount = sacn.packetsSent;
-    const msg = JSON.stringify({ type: 'status', packetsPerSec: pps, universes: sacn.lastData.size });
+    const msg = JSON.stringify({ type: 'status', packetsPerSec: pps, universes: sacn.lastData.size, input: sacnIn.status() });
     for (const c of clients) c.send(msg);
   }, 1000);
 
@@ -197,7 +210,7 @@ function startServer(opts = {}) {
       const port = server.address().port;
       resolve({
         port, server, sacn, mediaDir: MEDIA_DIR, dataDir: DATA_DIR,
-        close: () => { clearInterval(statusTimer); sacn.close(); server.close(); },
+        close: () => { clearInterval(statusTimer); sacn.close(); sacnIn.close(); server.close(); },
       });
     });
   });

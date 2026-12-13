@@ -141,3 +141,32 @@ code { background: #0e1014; padding: 2px 6px; border-radius: 4px; }
 .seg button { padding: 4px 12px; border: 0; background: transparent; color: var(--muted); }
 .seg button.active { background: var(--accent); color: #fff; }
 .viz-error { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--muted); padding: 20px; text-align: center; }
+
+/* layers */
+.deck { display: flex; flex-direction: column; gap: 10px; border: 0; padding: 0; min-height: 0; }
+.layer-row { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 8px 10px 10px; }
+.layer-row.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+.layer-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 8px; }
+.layer-head select { width: auto; padding: 4px 6px; }
+.layer-title { display: flex; align-items: center; gap: 8px; min-width: 150px; }
+.layer-num { background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 0 7px; font-weight: 700; color: var(--muted); }
+.layer-row.selected .layer-num { background: var(--accent); color: #fff; border-color: var(--accent); }
+.layer-live { color: var(--muted); font-size: 13px; min-width: 120px; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.layer-live.on { color: var(--live); font-weight: 600; }
+.layer-live.on::before { content: "● "; }
+.layer-op { display: flex; align-items: center; gap: 6px; margin: 0; color: var(--muted); font-size: 13px; }
+.layer-op input { width: 110px; }
+.op-val { width: 36px; }
+.out-toggle { padding: 4px 10px; font-size: 13px; }
+.out-toggle.on { border-color: var(--accent); }
+.layer-btns { margin-left: auto; display: flex; gap: 4px; }
+.layer-btns button { padding: 3px 9px; }
+button:disabled { opacity: .35; cursor: default; }
+.layer-clips { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; min-height: 60px; }
+.layer-clips .empty { padding: 14px; text-align: left; }
+.in-badge { font-size: 12.5px; padding: 3px 8px; border-radius: 6px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+.in-badge.ok { color: var(--live); border-color: var(--live); }
+.ok-text { color: var(--live); font-weight: 600; }
+.control-map { max-height: 320px; overflow: auto; }
+.patch-table th { text-align: left; color: var(--muted); font-weight: 500; padding: 3px 6px; }
+@media (min-width: 1100px) { .wide-panel { grid-column: span 2; } }

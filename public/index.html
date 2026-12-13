@@ -18,6 +18,7 @@
       <button data-tab="settings">⚙ Settings</button>
     </nav>
     <div class="top-right">
+      <span id="inputStatus" class="in-badge" style="display:none"></span>
       <div class="status" title="sACN output status"><span id="statusDot" class="dot"></span><span id="statusText">Connecting…</span></div>
       <button id="btnOutput" title="Open a window you can drag to a projector or LED wall processor">🖥 Output Window</button>
       <button id="btnBlackout" class="blackout" title="Keyboard: B">Blackout</button>
@@ -48,16 +49,17 @@
             <button id="btnClear" class="wide">Fade to Black</button>
           </div>
           <label class="check"><input type="checkbox" id="showOverlay" checked> Show fixtures on preview</label>
-          <p class="hint">Click a clip to send it live. Keys <kbd>1</kbd>–<kbd>9</kbd> trigger clips, <kbd>B</kbd> blackout, <kbd>Esc</kbd> fade to black.</p>
+          <p class="hint">Click a clip to send it live on its layer. Keys <kbd>1</kbd>–<kbd>9</kbd> trigger clips on the selected layer, <kbd>B</kbd> blackout, <kbd>Esc</kbd> fade everything to black.</p>
         </div>
       </div>
 
       <div class="deck-toolbar">
-        <h3>Clips</h3>
+        <h3>Layers &amp; Clips</h3>
         <button id="btnAddMedia">＋ Video / Image</button>
         <button id="btnAddCamera">＋ Live Input</button>
         <button id="btnAddGenerator">＋ Color Effect</button>
-        <span class="hint">Tip: drag video files from your computer onto the clips area.</span>
+        <button id="btnAddLayer">＋ Layer</button>
+        <span class="hint">New clips go on the selected layer (highlighted). Drag clips between layers. Drag video files from your computer onto a layer.</span>
       </div>
       <div class="deck" id="deck"></div>
     </section>
@@ -125,6 +127,18 @@
               <option value="44">44 fps (DMX max)</option>
             </select></label>
           <p class="hint">Pick the network adapter that is plugged into your lighting network. Individual fixtures can also send to their own controller IP (see the fixture's settings).</p>
+        </div>
+        <div class="panel wide-panel">
+          <h3>sACN Control Input (LightKey / lighting console)</h3>
+          <label class="check"><input type="checkbox" id="ctlEnabled"> Let a lighting console control EZ Media Server over sACN</label>
+          <div class="grid2">
+            <label>Control universe <input type="number" id="ctlUniverse" min="1" max="63999"></label>
+            <label>Start address <input type="number" id="ctlAddress" min="1" max="502"></label>
+          </div>
+          <p class="error" id="ctlWarning"></p>
+          <p>Status: <span id="controlStatus" class="hint">Off</span></p>
+          <p class="hint">In LightKey, add a generic/custom fixture with <b id="ctlCount">11</b> channels on this universe and address, and send that universe over sACN to this Mac (multicast works when both apps are on the same Mac). A channel acts when its value <b>changes</b>, so the buttons here keep working too.</p>
+          <div id="controlMap" class="control-map"></div>
         </div>
         <div class="panel">
           <h3>Video</h3>

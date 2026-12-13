@@ -208,15 +208,34 @@ function createSource(clip) {
 }
 
 // ---------------- Engine ----------------
+// Layers are stacked bottom to top. Each layer plays one clip at a time with its own
+// crossfade. Two pictures are built every frame:
+//   canvas        – all layers (what fixtures following "All layers" see)
+//   outputCanvas  – only layers marked "show on output" (what the LED wall / projector gets)
+const BLEND = { normal: 'source-over', add: 'lighter', screen: 'screen', multiply: 'multiply' };
+
+class LayerState {
+  constructor(id, w, h) {
+    this.id = id;
+    this.canvas = document.createElement('canvas');
+    this.canvas.width = w; this.canvas.height = h;
+    this.ctx = this.canvas.getContext('2d');
+    this.live = null; this.prev = null;
+    this.fadeStart = 0; this.fadeTime = 1;
+    this.opacity = 1; this.blend = 'normal'; this.output = true;
+  }
+  get active() { return !!(this.live || this.prev); }
+}
+
 export class Engine {
   constructor(width = 960, height = 540) {
-    this.canvas = document.createElement('canvas');
-    this.canvas.width = width; this.canvas.height = height;
-    this.ctx = this.canvas.getContext('2d', { willReadFrequently: true, alpha: false });
-    this.live = null;   // { clip, source, startedAt }
-    this.prev = null;   // fading-out layer
-    this.fadeStart = 0;
-    this.fadeTime = 1;
+    const mk = () => { const c = document.createElement('canvas'); c.width = width; c.height = height; return c; };
+    this.canvas = mk();
+    this.ctx = this.canvas.getContext('2d', { alpha: false });
+    this.outputCanvas = mk();
+    this.outCtx = this.outputCanvas.getContext('2d', { alpha: false });
+    this.layers = new Map();
+    this.order = [];          // layer ids, bottom first
     this.speed = 1;
     this.master = 1;
     this.blackout = false;
@@ -227,80 +246,125 @@ export class Engine {
   get width() { return this.canvas.width; }
   get height() { return this.canvas.height; }
 
-  play(clip, fadeTime) {
-    if (this.live && this.live.clip.id === clip.id) {
-      this.live.source.start(); // retrigger from top
-      return;
+  setSize(w, h) {
+    for (const c of [this.canvas, this.outputCanvas, ...[...this.layers.values()].map((l) => l.canvas)]) { c.width = w; c.height = h; }
+  }
+
+  // defs: [{ id, opacity (0..1), blend, output }] bottom first
+  syncLayers(defs) {
+    const keep = new Set(defs.map((d) => d.id));
+    for (const [id, l] of this.layers) {
+      if (!keep.has(id)) { for (const x of [l.live, l.prev]) if (x) this._dispose(x); this.layers.delete(id); }
     }
-    if (this.prev) this._disposeLayer(this.prev);
-    this.prev = this.live;
+    for (const d of defs) {
+      let l = this.layers.get(d.id);
+      if (!l) { l = new LayerState(d.id, this.width, this.height); this.layers.set(d.id, l); }
+      l.opacity = d.opacity ?? 1; l.blend = d.blend || 'normal'; l.output = d.output !== false;
+    }
+    this.order = defs.map((d) => d.id);
+  }
+
+  layer(id) { return this.layers.get(id); }
+  liveClip(layerId) { return this.layers.get(layerId)?.live?.clip || null; }
+  isLive(clipId) { for (const l of this.layers.values()) if (l.live?.clip.id === clipId) return true; return false; }
+
+  play(layerId, clip, fadeTime) {
+    const l = this.layers.get(layerId);
+    if (!l) return;
+    if (l.live && l.live.clip.id === clip.id) { l.live.source.start(); return; } // retrigger from the top
+    if (l.prev) this._dispose(l.prev);
+    l.prev = l.live;
     const source = createSource(clip);
     source.setSpeed(this.speed);
     source.start();
-    this.live = { clip, source };
-    this.fadeTime = Math.max(0, fadeTime ?? 1);
-    this.fadeStart = performance.now();
-    if (this.fadeTime === 0 && this.prev) { this._disposeLayer(this.prev); this.prev = null; }
+    l.live = { clip, source };
+    l.fadeTime = Math.max(0, fadeTime ?? 1);
+    l.fadeStart = performance.now();
+    if (l.fadeTime === 0 && l.prev) { this._dispose(l.prev); l.prev = null; }
   }
 
-  clear(fadeTime) {
-    if (this.prev) this._disposeLayer(this.prev);
-    this.prev = this.live;
-    this.live = null;
-    this.fadeTime = Math.max(0, fadeTime ?? 1);
-    this.fadeStart = performance.now();
+  clear(layerId, fadeTime) {
+    const l = this.layers.get(layerId);
+    if (!l || !l.live) return;
+    if (l.prev) this._dispose(l.prev);
+    l.prev = l.live; l.live = null;
+    l.fadeTime = Math.max(0, fadeTime ?? 1);
+    l.fadeStart = performance.now();
   }
 
-  // Called when a clip's settings change while it's live.
+  clearAll(fadeTime) { for (const id of this.order) this.clear(id, fadeTime); }
+
+  // Called when a clip's settings change while it's playing.
   refresh(clip) {
-    for (const layer of [this.live, this.prev]) {
-      if (layer && layer.clip.id === clip.id) {
-        layer.clip = clip;
-        layer.source.clip = clip;
-        if (layer.source.el && layer.source.el.loop !== undefined && clip.type === 'video') layer.source.el.loop = clip.loop !== false;
+    for (const l of this.layers.values()) {
+      for (const x of [l.live, l.prev]) {
+        if (x && x.clip.id === clip.id) {
+          x.clip = clip; x.source.clip = clip;
+          if (clip.type === 'video' && x.source.el) x.source.el.loop = clip.loop !== false;
+        }
       }
     }
   }
 
   setSpeed(s) {
     this.speed = s;
-    for (const l of [this.live, this.prev]) if (l) l.source.setSpeed(s);
+    for (const l of this.layers.values()) for (const x of [l.live, l.prev]) if (x) x.source.setSpeed(s);
   }
 
-  _disposeLayer(layer) { try { layer.source.dispose(); } catch (e) { /* ignore */ } }
+  _dispose(x) { try { x.source.dispose(); } catch (e) { /* ignore */ } }
+
+  _renderLayer(l, now) {
+    const { ctx } = l;
+    const w = this.width, h = this.height;
+    ctx.globalAlpha = 1;
+    ctx.clearRect(0, 0, w, h);
+    const fade = l.fadeTime > 0 ? Math.min(1, (now - l.fadeStart) / (l.fadeTime * 1000)) : 1;
+    if (l.prev) {
+      ctx.globalAlpha = l.live ? 1 : 1 - fade;   // crossfade, or fade out to nothing
+      if (ctx.globalAlpha > 0) l.prev.source.draw(ctx, w, h, this.time);
+      if (fade >= 1) { this._dispose(l.prev); l.prev = null; }
+    }
+    if (l.live) {
+      ctx.globalAlpha = l.prev ? fade : 1;
+      l.live.source.draw(ctx, w, h, this.time);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  _composite(ctx, onlyOutput) {
+    const w = this.width, h = this.height;
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, w, h);
+    for (const id of this.order) {
+      const l = this.layers.get(id);
+      if (!l || l.opacity <= 0 || (onlyOutput && !l.output)) continue;
+      ctx.globalAlpha = l.opacity;
+      ctx.globalCompositeOperation = BLEND[l.blend] || 'source-over';
+      ctx.drawImage(l.canvas, 0, 0);
+    }
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = 'source-over';
+    const level = this.level;
+    if (level < 1) { ctx.fillStyle = `rgba(0,0,0,${1 - level})`; ctx.fillRect(0, 0, w, h); }
+  }
+
+  get level() { return this.blackout ? 0 : this.master; }
 
   render() {
     const now = performance.now();
     const dt = Math.min(0.25, (now - this.lastTick) / 1000);
     this.lastTick = now;
     this.time += dt * this.speed;
-
-    const { ctx } = this;
-    const w = this.width, h = this.height;
-    ctx.globalAlpha = 1;
-    ctx.fillStyle = '#000';
-    ctx.fillRect(0, 0, w, h);
-
-    const fade = this.fadeTime > 0 ? Math.min(1, (now - this.fadeStart) / (this.fadeTime * 1000)) : 1;
-    if (this.prev) {
-      this.prev.source.draw(ctx, w, h, this.time);
-      if (fade >= 1) { this._disposeLayer(this.prev); this.prev = null; }
+    for (const id of this.order) {
+      const l = this.layers.get(id);
+      if (l.active) this._renderLayer(l, now);
+      else if (l.wasActive) l.ctx.clearRect(0, 0, this.width, this.height);
+      l.wasActive = l.active;
     }
-    if (this.live) {
-      ctx.globalAlpha = this.prev ? fade : 1;
-      this.live.source.draw(ctx, w, h, this.time);
-      ctx.globalAlpha = 1;
-    } else if (this.prev) {
-      // fading to black
-      ctx.fillStyle = `rgba(0,0,0,${fade})`;
-      ctx.fillRect(0, 0, w, h);
-    }
-
-    const level = this.blackout ? 0 : this.master;
-    if (level < 1) {
-      ctx.fillStyle = `rgba(0,0,0,${1 - level})`;
-      ctx.fillRect(0, 0, w, h);
-    }
+    this._composite(this.ctx, false);
+    this._composite(this.outCtx, true);
     return this.canvas;
   }
 }

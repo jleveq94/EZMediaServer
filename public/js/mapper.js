@@ -133,7 +133,8 @@ function sample(img, x, y) {
   const px = Math.max(0, Math.min(img.width - 1, Math.floor(x * img.width)));
   const py = Math.max(0, Math.min(img.height - 1, Math.floor(y * img.height)));
   const i = (py * img.width + px) * 4;
-  return [img.data[i], img.data[i + 1], img.data[i + 2]];
+  const a = img.data[i + 3] / 255; // layer pictures can be partly transparent
+  return [img.data[i] * a, img.data[i + 1] * a, img.data[i + 2] * a];
 }
 
 function sampleArea(img, x, y, r) {
@@ -185,9 +186,12 @@ export function hexToRgb(hex) {
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
 }
 
-// level = master intensity 0..1 (only applied to fixed-colour fixtures; the
-// picture already has the master applied).
-export function buildDmx(fixtures, img, { patchInfo, identify, level = 1 } = {}) {
+// img: an ImageData-like object, or a function (fixture) -> image, so fixtures can
+//      sample different layers.
+// level: master intensity 0..1, applied to fixed-colour fixtures (the full picture
+//      already has the master applied).
+// scaleFor: optional (fixture) -> 0..1 brightness multiplier for the sampled colour.
+export function buildDmx(fixtures, img, { patchInfo, identify, level = 1, scaleFor } = {}) {
   const { patch } = patchInfo || computePatch(fixtures);
   const universes = new Map();
   const colors = new Map();
@@ -200,6 +204,8 @@ export function buildDmx(fixtures, img, { patchInfo, identify, level = 1 } = {})
     const bright = (f.brightness ?? 100) / 100;
     const gamma = f.gamma || 1;
     const ident = identify && identify.get(f.id) > now;
+    const fimg = typeof img === 'function' ? img(f) : img;
+    const scale = scaleFor ? scaleFor(f) : 1;
     const fc = [];
     for (let i = 0; i < cells.length; i++) {
       const cell = cells[i];
@@ -207,7 +213,11 @@ export function buildDmx(fixtures, img, { patchInfo, identify, level = 1 } = {})
       if (ident) rgb = [255, 255, 255];
       else if (f.enabled === false) rgb = [0, 0, 0];
       else if (f.mode === 'color') rgb = hexToRgb(f.color).map((v) => v * level);
-      else rgb = cell.r != null ? sampleArea(img, cell.x, cell.y, cell.r) : sample(img, cell.x, cell.y);
+      else if (!fimg) rgb = [0, 0, 0];
+      else {
+        rgb = cell.r != null ? sampleArea(fimg, cell.x, cell.y, cell.r) : sample(fimg, cell.x, cell.y);
+        if (scale !== 1) rgb = rgb.map((v) => v * scale);
+      }
       if (!ident) {
         rgb = rgb.map((v) => {
           let x = (v / 255) * bright;

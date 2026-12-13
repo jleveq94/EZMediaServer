@@ -86,6 +86,38 @@ async function test(name, fn) {
     assert.deepStrictEqual(universes, [1]);
   });
 
+  await test('layer sampling respects transparency and opacity scale', () => {
+    const layer = { width: 1, height: 1, data: new Uint8ClampedArray([200, 100, 0, 128]) };
+    const f = { id: 'x', type: 'light', x: 0.5, y: 0.5, size: 0.001, channels: 'RGB', universe: 1, address: 1, source: 'L1' };
+    const { universes } = M.buildDmx([f], (fx) => (fx.source === 'L1' ? layer : null), { scaleFor: () => 0.5 });
+    assert.deepStrictEqual([...universes.get(1).slice(0, 3)], [50, 25, 0]);
+  });
+
+  console.log('Control input');
+  const C = await import(pathToFileURL(path.join(__dirname, '../public/js/control.js')).href);
+  await test('first packet is a baseline, then changes become actions', () => {
+    const ci = new C.ControlInput();
+    const d = new Uint8Array(512);
+    d[9] = 255; // master at address 10
+    assert.deepStrictEqual(ci.process(d, 10), []);
+    d[9] = 128; d[12] = 3; d[13] = 255; // master, layer 1 clip 3, layer 1 opacity full
+    assert.deepStrictEqual(ci.process(d, 10), [
+      { type: 'master', value: 50 },
+      { type: 'opacity', layer: 0, value: 100 },
+      { type: 'clip', layer: 0, number: 3 },
+    ]);
+    assert.deepStrictEqual(ci.process(d, 10), []); // nothing changed
+    d[12] = 0;
+    assert.deepStrictEqual(ci.process(d, 10), [{ type: 'clip', layer: 0, number: 0 }]);
+  });
+  await test('speed and fade scaling', () => {
+    assert.strictEqual(C.dmxToSpeed(0), 10);
+    assert.strictEqual(C.dmxToSpeed(128), 100);
+    assert.strictEqual(C.dmxToSpeed(255), 300);
+    assert.strictEqual(C.dmxToFade(255), 10);
+    assert.strictEqual(C.CONTROL_CHANNEL_COUNT, 11);
+  });
+
   console.log('sACN');
   await test('builds a valid E1.31 data packet', () => {
     const s = new SacnSender();
@@ -131,6 +163,29 @@ async function test(name, fn) {
       assert.strictEqual(pkt[128], 42);
       sock.destroy();
     } finally { srv.kill(); udp.close(); }
+  });
+
+  await test('receiver hears a console on the control universe and ignores its own output', async () => {
+    const { SacnSender, SacnReceiver } = require('../lib/sacn');
+    const console1 = new SacnSender();
+    console1.configure({ mode: 'unicast', unicastIp: '127.0.0.1', sourceName: 'LightKey test', priority: 100 });
+    const mine = new SacnSender();
+    mine.configure({ mode: 'unicast', unicastIp: '127.0.0.1' });
+    const rx = new SacnReceiver(mine.cid);
+    rx.configure({ enabled: true, universe: 123 });
+    await new Promise((r) => setTimeout(r, 200));
+    try {
+      const got = new Promise((resolve, reject) => { rx.once('dmx', resolve); setTimeout(() => reject(new Error('nothing received')), 2000); });
+      const own = Buffer.alloc(512); own[0] = 1;
+      mine.send(123, own);               // must be ignored
+      const d = Buffer.alloc(512); d[0] = 77; d[5] = 9;
+      console1.send(123, d);
+      const cur = await got;
+      assert.strictEqual(cur.data[0], 77);
+      assert.strictEqual(cur.data[5], 9);
+      assert.strictEqual(cur.name, 'LightKey test');
+      assert.ok(rx.status().receiving);
+    } finally { console1.close(); mine.close(); rx.close(); }
   });
 
   console.log(`\n${passed} passed${process.exitCode ? ', some FAILED' : ''}`);

@@ -3,6 +3,7 @@ import { Engine, GENERATORS, generatorThumbnail } from './engine.js';
 import { CHANNEL_TYPES, computePatch, buildDmx, packUniverses, fixtureCells, cellCount, parseChannels, isDmx } from './mapper.js';
 import { KINDS, BUILTIN_PROFILES, POSITIONS } from './library.js';
 import { Visualizer, AIM_LABELS } from './visualizer.js';
+import { ControlInput, controlChannelMap, CONTROL_CHANNEL_COUNT, CONTROL_LAYERS } from './control.js';
 
 // ---------------------------------------------------------------- helpers
 const $ = (sel) => document.querySelector(sel);
@@ -53,14 +54,22 @@ function openDialog(title, body, buttons = [{ label: 'Close', value: null }]) {
 const closeDialog = () => dialogStack[dialogStack.length - 1]?.close();
 
 // ---------------------------------------------------------------- show state
+function defaultLayers() {
+  return [
+    { id: 'L1', name: 'Background', opacity: 100, blend: 'normal', output: true },
+    { id: 'L2', name: 'Lights only', opacity: 100, blend: 'normal', output: false },
+  ];
+}
 function defaultShow() {
-  const g = (name, generator, color1, color2) => ({ id: uid(), type: 'generator', name, generator, color1, color2, rate: 1 });
+  const g = (name, generator, color1, color2) => ({ id: uid(), type: 'generator', name, generator, color1, color2, rate: 1, layer: 'L1' });
   return {
-    version: 1,
+    version: 2,
+    layers: defaultLayers(),
     settings: {
       sacn: { mode: 'multicast', unicastIp: '', interfaceIp: '', sourceName: 'EZ Media Server', priority: 100 },
       fps: 40, fade: 1, master: 100, speed: 100, resolution: '960x540', showOverlay: true,
       stage: { width: 12, depth: 8 }, outputDisplay: '', previewMode: 'video', haze: 60,
+      control: { enabled: false, universe: 100, address: 1 },
     },
     profiles: [],
     clips: [
@@ -101,7 +110,7 @@ let outputWin = null;
 function applyResolution() {
   const [w, hgt] = (show.settings.resolution || '960x540').split('x').map(Number);
   if (engine.width === w && engine.height === hgt) return;
-  engine.canvas.width = w; engine.canvas.height = hgt;
+  engine.setSize(w, hgt);
   outputStream = null;
   if (outputWin && !outputWin.closed) attachOutput(outputWin);
 }
@@ -132,7 +141,8 @@ function connect() {
   ws.onmessage = (e) => {
     try {
       const m = JSON.parse(e.data);
-      if (m.type === 'status') { serverStatus = m; updateStatus(); }
+      if (m.type === 'status') { serverStatus = m; updateStatus(); updateControlStatus(); }
+      else if (m.type === 'dmxin') onControlDmx(m);
     } catch (err) { /* ignore */ }
   };
 }
@@ -145,7 +155,7 @@ function sendConfig() {
     const p = patchInfo.patch.get(f.id);
     if (p) for (const c of p.cells) destinations[c.u] = f.ip.trim();
   }
-  ws.send(JSON.stringify({ type: 'config', sacn: { ...show.settings.sacn, destinations } }));
+  ws.send(JSON.stringify({ type: 'config', sacn: { ...show.settings.sacn, destinations }, control: show.settings.control }));
 }
 function updateStatus() {
   const dot = $('#statusDot'), txt = $('#statusText');
@@ -177,23 +187,48 @@ ticker.onmessage = () => {
 };
 function setFps() { ticker.postMessage(Math.round(1000 / (Number(show.settings.fps) || 40))); }
 
+// Which picture a fixture follows: 'all' layers, or one layer's id.
+function sourceKey(f) { return f.source && f.source !== 'all' && engine.layer(f.source) ? f.source : 'all'; }
+const samplers = new Map(); // key -> { canvas, ctx }
+function samplePicture(key) {
+  const src = key === 'all' ? engine.canvas : engine.layer(key).canvas;
+  const [sw, sh] = sampleSize();
+  let smp = samplers.get(key);
+  if (!smp) {
+    const c = key === 'all' ? sampleCanvas : document.createElement('canvas');
+    smp = { canvas: c, ctx: key === 'all' ? sampleCtx : c.getContext('2d', { willReadFrequently: true }) };
+    samplers.set(key, smp);
+  }
+  if (smp.canvas.width !== sw || smp.canvas.height !== sh) { smp.canvas.width = sw; smp.canvas.height = sh; }
+  smp.ctx.clearRect(0, 0, sw, sh);
+  smp.ctx.drawImage(src, 0, 0, sw, sh);
+  return smp.ctx.getImageData(0, 0, sw, sh);
+}
+
 let sentEmpty = false;
 function tick() {
   engine.render();
   const needSample = show.fixtures.some(isDmx) || (vizVisible() && show.fixtures.length);
   if (needSample) {
-    const [sw, sh] = sampleSize();
-    if (sampleCanvas.width !== sw || sampleCanvas.height !== sh) { sampleCanvas.width = sw; sampleCanvas.height = sh; }
-    sampleCtx.drawImage(engine.canvas, 0, 0, sw, sh);
-    const img = sampleCtx.getImageData(0, 0, sw, sh);
-    const level = show.settings.blackout ? 0 : show.settings.master / 100;
-    const { universes, colors } = buildDmx(show.fixtures, img, { patchInfo, identify, level });
+    // sample every picture that some fixture follows: all layers, or one layer
+    const images = new Map();
+    for (const f of show.fixtures) {
+      const key = sourceKey(f);
+      if (!images.has(key)) images.set(key, samplePicture(key));
+    }
+    const img = images.get('all') || samplePicture('all');
+    const level = engine.level;
+    const { universes, colors } = buildDmx(show.fixtures, (f) => images.get(sourceKey(f)), {
+      patchInfo, identify, level,
+      scaleFor: (f) => (sourceKey(f) === 'all' ? 1 : level * ((layerById(f.source)?.opacity ?? 100) / 100)),
+    });
     lastColors = colors;
     if (universes.size) {
       if (wsOk && ws.bufferedAmount < 200000) ws.send(packUniverses(universes));
       sentEmpty = false;
     } else if (wsOk && !sentEmpty) { ws.send(new Uint8Array(0)); sentEmpty = true; }
     if (vizVisible() && show.fixtures.some((f) => f.type === 'screen')) viz.setScreenAverage(averageImage(img));
+    for (const k of samplers.keys()) if (k !== 'all' && !engine.layer(k)) samplers.delete(k);
   } else if (wsOk && !sentEmpty) {
     ws.send(new Uint8Array(0)); // tells the server to stop sending old universes
     sentEmpty = true;
@@ -204,7 +239,7 @@ function tick() {
 function drawFrame() {
   if (currentTab === 'show' && show.settings.previewMode !== 'stage') drawPreview($('#showPreview'), show.settings.showOverlay, false);
   else if (currentTab === 'map') drawPreview($('#mapCanvas'), true, true);
-  if (vizVisible()) viz.render(show.fixtures, lastColors, engine.canvas);
+  if (vizVisible()) viz.render(show.fixtures, lastColors, engine.outputCanvas);
   requestAnimationFrame(drawFrame);
 }
 
@@ -337,7 +372,7 @@ function setTab(name) {
   currentTab = name;
   document.querySelectorAll('.tabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
   document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.id === 'tab-' + name));
-  if (name === 'settings') { loadInterfaces(); loadDisplays(); }
+  if (name === 'settings') { loadInterfaces(); loadDisplays(); renderControlMonitor(); }
   placeViz();
 }
 document.querySelectorAll('.tabs button').forEach((b) => b.addEventListener('click', () => setTab(b.dataset.tab)));
@@ -367,49 +402,134 @@ function clipThumb(clip, el) {
 }
 
 const TYPE_LABEL = { video: 'VIDEO', image: 'IMAGE', camera: 'LIVE IN', generator: 'EFFECT' };
-let dragIndex = null;
+
+// ---- layers
+let selectedLayerId = null;
+const layerById = (id) => show.layers.find((l) => l.id === id);
+const clipsIn = (layerId) => show.clips.filter((c) => c.layer === layerId);
+const layerNumber = (l) => show.layers.indexOf(l) + 1; // Layer 1 is the bottom layer
+function syncEngineLayers() {
+  engine.syncLayers(show.layers.map((l) => ({ id: l.id, opacity: (l.opacity ?? 100) / 100, blend: l.blend, output: l.output !== false })));
+}
+function addClipToDeck(clip, layerId = selectedLayerId || show.layers[0].id) {
+  clip.layer = layerId;
+  show.clips.push(clip);
+  save(); renderDeck();
+  return clip;
+}
+
+let dragClip = null;
+function moveClip(clip, targetLayer, beforeClip) {
+  show.clips.splice(show.clips.indexOf(clip), 1);
+  clip.layer = targetLayer;
+  const idx = beforeClip ? show.clips.indexOf(beforeClip) : show.clips.length;
+  show.clips.splice(idx < 0 ? show.clips.length : idx, 0, clip);
+  save(); renderDeck();
+}
+
 function renderDeck() {
   const deck = $('#deck');
   deck.replaceChildren();
-  if (!show.clips.length) deck.append(h('div', { class: 'empty' }, 'No clips yet. Add videos, live inputs or color effects with the buttons above.'));
-  show.clips.forEach((clip, i) => {
-    const thumb = h('div', { class: 'thumb' });
-    clipThumb(clip, thumb);
-    const isLive = engine.live && engine.live.clip.id === clip.id;
-    const card = h('div', {
-      class: 'clip' + (isLive ? ' live' : ''), draggable: 'true', title: 'Click to go live',
-      onclick: () => playClip(clip),
-      ondragstart: (e) => { dragIndex = i; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', String(i)); },
-      ondragover: (e) => { if (dragIndex != null) e.preventDefault(); },
-      ondrop: (e) => {
-        if (dragIndex == null) return;
-        e.preventDefault(); e.stopPropagation();
-        const [moved] = show.clips.splice(dragIndex, 1);
-        show.clips.splice(i, 0, moved);
-        dragIndex = null; save(); renderDeck();
+  // top layer first, like a stack
+  for (const layer of [...show.layers].reverse()) {
+    const n = layerNumber(layer);
+    const live = engine.liveClip(layer.id);
+    const row = h('div', {
+      class: 'layer-row' + (layer.id === selectedLayerId ? ' selected' : ''), 'data-layer': layer.id,
+      onclick: () => { if (selectedLayerId !== layer.id) { selectedLayerId = layer.id; renderDeck(); } },
+      ondragover: (e) => { if (dragClip) e.preventDefault(); },
+      ondrop: (e) => { if (dragClip) { e.preventDefault(); moveClip(dragClip, layer.id, null); dragClip = null; } },
+    });
+    const opacity = h('input', {
+      type: 'range', min: 0, max: 100, value: layer.opacity ?? 100, title: 'Layer opacity', 'data-layer-op': layer.id,
+      oninput: (e) => { layer.opacity = Number(e.target.value); opVal.textContent = layer.opacity + '%'; syncEngineLayers(); save(); },
+    });
+    const opVal = h('span', { class: 'hint op-val' }, (layer.opacity ?? 100) + '%');
+    const head = h('div', { class: 'layer-head' },
+      h('div', { class: 'layer-title' },
+        h('span', { class: 'layer-num', title: 'Layer number (used by sACN control)' }, String(n)),
+        h('b', { title: 'Double-click to rename', ondblclick: () => { const v = prompt('Layer name', layer.name); if (v) { layer.name = v.trim(); save(); renderDeck(); renderEditor(); } } }, layer.name)),
+      h('div', { class: 'layer-live' + (live ? ' on' : '') }, live ? live.name : 'empty'),
+      h('label', { class: 'layer-op' }, 'Opacity', opacity, opVal),
+      h('select', { title: 'How this layer mixes with the layers below', onchange: (e) => { layer.blend = e.target.value; syncEngineLayers(); save(); } },
+        [['normal', 'Normal'], ['add', 'Add'], ['screen', 'Screen'], ['multiply', 'Multiply']].map(([v, l]) => h('option', { value: v, selected: (layer.blend || 'normal') === v }, l))),
+      h('button', {
+        class: 'out-toggle' + (layer.output !== false ? ' on' : ''),
+        title: 'Show this layer on the Output Window (LED wall / projector). Off = lights only.',
+        onclick: (e) => { e.stopPropagation(); layer.output = layer.output === false; syncEngineLayers(); save(); renderDeck(); },
+      }, layer.output !== false ? '🖥 On LED wall' : '💡 Lights only'),
+      h('div', { class: 'layer-btns' },
+        h('button', { title: 'Fade this layer out', onclick: (e) => { e.stopPropagation(); engine.clear(layer.id, Number(show.settings.fade)); afterLiveChange(); } }, '■'),
+        h('button', { title: 'Move layer up', disabled: n === show.layers.length, onclick: (e) => { e.stopPropagation(); moveLayer(layer, 1); } }, '▲'),
+        h('button', { title: 'Move layer down', disabled: n === 1, onclick: (e) => { e.stopPropagation(); moveLayer(layer, -1); } }, '▼'),
+        h('button', { title: 'Delete layer', class: 'danger', disabled: show.layers.length === 1, onclick: (e) => { e.stopPropagation(); deleteLayer(layer); } }, '✕')));
+    const strip = h('div', { class: 'layer-clips' });
+    const clips = clipsIn(layer.id);
+    if (!clips.length) {
+      strip.append(h('div', { class: 'empty' }, layer.output === false
+        ? 'Empty. Clips on a "Lights only" layer drive fixtures that follow this layer, without showing on the LED wall.'
+        : 'Empty. Select this layer, then add clips with the buttons above – or drag clips here.'));
+    }
+    clips.forEach((clip, i) => {
+      const thumb = h('div', { class: 'thumb' });
+      clipThumb(clip, thumb);
+      const isLive = live && live.id === clip.id;
+      strip.append(h('div', {
+        class: 'clip' + (isLive ? ' live' : ''), draggable: 'true', title: 'Click to go live',
+        onclick: (e) => { e.stopPropagation(); selectedLayerId = layer.id; playClip(clip); },
+        ondragstart: (e) => { dragClip = clip; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', clip.id); },
+        ondragover: (e) => { if (dragClip) e.preventDefault(); },
+        ondrop: (e) => { if (!dragClip) return; e.preventDefault(); e.stopPropagation(); if (dragClip !== clip) moveClip(dragClip, layer.id, clip); dragClip = null; },
+        ondragend: () => { dragClip = null; },
       },
-      ondragend: () => { dragIndex = null; },
-    },
-    thumb,
-    h('div', { class: 'name' }, clip.name),
-    i < 9 ? h('span', { class: 'badge' }, String(i + 1)) : null,
-    h('span', { class: 'type' }, TYPE_LABEL[clip.type] || ''),
-    h('button', { class: 'edit', title: 'Edit clip', onclick: (e) => { e.stopPropagation(); editClip(clip); } }, '✎'));
-    deck.append(card);
-  });
+      thumb,
+      h('div', { class: 'name' }, clip.name),
+      h('span', { class: 'badge', title: 'Clip number (keyboard when this layer is selected, and sACN control value)' }, String(i + 1)),
+      h('span', { class: 'type' }, TYPE_LABEL[clip.type] || ''),
+      h('button', { class: 'edit', title: 'Edit clip', onclick: (e) => { e.stopPropagation(); editClip(clip); } }, '✎')));
+    });
+    row.append(head, strip);
+    deck.append(row);
+  }
 }
 
-function playClip(clip) {
-  engine.play(clip, Number(show.settings.fade));
-  updateLiveLabel();
-  renderDeck();
+function moveLayer(layer, dir) {
+  const i = show.layers.indexOf(layer), j = i + dir;
+  if (j < 0 || j >= show.layers.length) return;
+  [show.layers[i], show.layers[j]] = [show.layers[j], show.layers[i]];
+  syncEngineLayers(); save(); renderDeck(); renderEditor();
 }
+function deleteLayer(layer) {
+  const n = clipsIn(layer.id).length;
+  if (!confirm(`Delete layer "${layer.name}"${n ? ` and its ${n} clip${n > 1 ? 's' : ''}` : ''}?`)) return;
+  show.layers = show.layers.filter((l) => l !== layer);
+  show.clips = show.clips.filter((c) => c.layer !== layer.id);
+  for (const f of show.fixtures) if (f.source === layer.id) f.source = 'all';
+  if (selectedLayerId === layer.id) selectedLayerId = show.layers[show.layers.length - 1].id;
+  syncEngineLayers(); save(); renderDeck(); renderEditor(); afterLiveChange();
+}
+$('#btnAddLayer').onclick = () => {
+  if (show.layers.length >= 8) { toast('Up to 8 layers'); return; }
+  const layer = { id: 'L' + uid(), name: `Layer ${show.layers.length + 1}`, opacity: 100, blend: 'normal', output: true };
+  show.layers.push(layer);
+  selectedLayerId = layer.id;
+  syncEngineLayers(); save(); renderDeck();
+};
+
+function playClip(clip) {
+  engine.play(clip.layer, clip, Number(show.settings.fade));
+  afterLiveChange();
+}
+function afterLiveChange() { updateLiveLabel(); renderDeck(); }
 function updateLiveLabel() {
   const l = $('#liveLabel');
-  if (engine.live) { l.textContent = engine.live.clip.name; l.classList.add('on'); }
-  else { l.textContent = 'Nothing playing'; l.classList.remove('on'); }
+  const parts = [...show.layers].reverse().map((layer) => [layer, engine.liveClip(layer.id)]).filter(([, c]) => c);
+  if (parts.length) {
+    l.textContent = parts.map(([layer, c]) => (show.layers.length > 1 ? `${layer.name}: ${c.name}` : c.name)).join('  ·  ');
+    l.classList.add('on');
+  } else { l.textContent = 'Nothing playing'; l.classList.remove('on'); }
 }
-function fadeToBlack() { engine.clear(Number(show.settings.fade)); updateLiveLabel(); renderDeck(); }
+function fadeToBlack() { engine.clearAll(Number(show.settings.fade)); afterLiveChange(); }
 
 function setBlackout(on) {
   show.settings.blackout = on;
@@ -426,16 +546,22 @@ function bindControls() {
   $('#showOverlay').checked = s.showOverlay !== false;
   const upd = () => {
     s.master = Number(master.value); s.speed = Number(speed.value); s.fade = Number(fade.value) / 10;
-    $('#masterVal').textContent = s.master + '%';
-    $('#speedVal').textContent = s.speed + '%';
-    $('#fadeVal').textContent = s.fade.toFixed(1) + ' s';
-    engine.master = s.master / 100;
-    engine.setSpeed(s.speed / 100);
+    refreshControlsUi();
   };
-  upd();
   for (const el of [master, speed, fade]) el.oninput = () => { upd(); save(); };
   speed.ondblclick = () => { speed.value = 100; upd(); save(); };
   $('#showOverlay').onchange = (e) => { s.showOverlay = e.target.checked; save(); };
+  refreshControlsUi();
+}
+// Push settings into the engine and the sliders (also used when sACN control changes them).
+function refreshControlsUi() {
+  const s = show.settings;
+  $('#master').value = s.master; $('#speed').value = s.speed; $('#fade').value = Math.round(s.fade * 10);
+  $('#masterVal').textContent = s.master + '%';
+  $('#speedVal').textContent = s.speed + '%';
+  $('#fadeVal').textContent = Number(s.fade).toFixed(1) + ' s';
+  engine.master = s.master / 100;
+  engine.setSpeed(s.speed / 100);
 }
 $('#btnClear').onclick = fadeToBlack;
 $('#btnBlackout').onclick = () => setBlackout(!show.settings.blackout);
@@ -459,10 +585,7 @@ async function uploadFiles(files) {
   return added;
 }
 function addMediaClip(m) {
-  const clip = { id: uid(), type: m.kind, name: m.name.replace(/\.[^.]+$/, ''), src: m.url, fit: 'cover', loop: true };
-  show.clips.push(clip);
-  save(); renderDeck();
-  return clip;
+  return addClipToDeck({ id: uid(), type: m.kind, name: m.name.replace(/\.[^.]+$/, ''), src: m.url, fit: 'cover', loop: true });
 }
 
 async function mediaLibrary() {
@@ -515,8 +638,8 @@ async function addCamera() {
     h('span', {}, '🎥'), h('span', { class: 'grow' }, d.label || `Video input ${i + 1}`),
     h('button', {
       type: 'button', class: 'primary', onclick: () => {
-        show.clips.push({ id: uid(), type: 'camera', name: d.label || `Live input ${i + 1}`, deviceId: d.deviceId, fit: 'cover' });
-        save(); renderDeck(); closeDialog(); toast('Live input added');
+        addClipToDeck({ id: uid(), type: 'camera', name: d.label || `Live input ${i + 1}`, deviceId: d.deviceId, fit: 'cover' });
+        closeDialog(); toast('Live input added');
       },
     }, 'Add'))));
   await openDialog('Add Live Input', h('div', {},
@@ -533,14 +656,14 @@ async function addGenerator() {
   for (const [key, g] of Object.entries(GENERATORS)) {
     const clip = { id: uid(), type: 'generator', name: g.label, generator: key, color1: presets[key][0], color2: presets[key][1], rate: 1 };
     grid.append(h('button', {
-      type: 'button', onclick: () => { show.clips.push(clip); save(); renderDeck(); closeDialog(); editClip(clip); },
+      type: 'button', onclick: () => { addClipToDeck(clip); closeDialog(); editClip(clip); },
     }, h('img', { src: generatorThumbnail(clip) }), h('span', {}, g.label), h('small', {}, g.desc)));
   }
   await openDialog('Add Color Effect', grid, [{ label: 'Cancel', value: null }]);
 }
 
 function editClip(clip) {
-  const update = () => { engine.refresh(clip); save(); renderDeck(); if (engine.live?.clip.id === clip.id) updateLiveLabel(); };
+  const update = () => { engine.refresh(clip); save(); renderDeck(); updateLiveLabel(); };
   const field = (label, input) => h('label', {}, label, input);
   const body = h('div', { class: 'editor-grid' });
   body.append(h('div', { class: 'full' }, field('Name', h('input', { value: clip.name, oninput: (e) => { clip.name = e.target.value; update(); } }))));
@@ -565,7 +688,7 @@ function editClip(clip) {
     { label: 'Done', value: null, class: 'primary' },
   ]).then((v) => {
     if (v === 'delete') {
-      if (engine.live?.clip.id === clip.id) fadeToBlack();
+      if (engine.liveClip(clip.layer)?.id === clip.id) { engine.clear(clip.layer, Number(show.settings.fade)); updateLiveLabel(); }
       show.clips = show.clips.filter((c) => c !== clip); save(); renderDeck();
     } else if (v === 'dup') {
       const copy = { ...structuredClone(clip), id: uid(), name: clip.name + ' copy' };
@@ -584,6 +707,8 @@ deckEl.addEventListener('dragover', (e) => { if (e.dataTransfer.types.includes('
 deckEl.addEventListener('dragleave', () => deckEl.classList.remove('dragover'));
 deckEl.addEventListener('drop', async (e) => {
   deckEl.classList.remove('dragover');
+  const row = e.target.closest && e.target.closest('.layer-row');
+  if (row && e.dataTransfer.files.length) { selectedLayerId = row.dataset.layer; renderDeck(); }
   if (!e.dataTransfer.files.length) return;
   e.preventDefault();
   const names = await uploadFiles([...e.dataTransfer.files]);
@@ -939,6 +1064,12 @@ function renderEditor() {
     grid.append(num('Universe', 'universe', { min: 1, max: 63999 }), num('Start address', 'address', { min: 1, max: 512 }));
     grid.append(h('div', { class: 'full hint', id: 'patchHint' }));
 
+    // which picture it follows
+    grid.append(h('label', { class: 'full' }, 'Follows', h('select', {
+      onchange: (e) => { f.source = e.target.value; save(); },
+    }, h('option', { value: 'all', selected: !f.source || f.source === 'all' }, 'All layers (the full picture)'),
+    [...show.layers].reverse().map((l) => h('option', { value: l.id, selected: f.source === l.id }, `Layer ${layerNumber(l)}: ${l.name}`)))));
+
     // what it shows
     const colorInput = h('input', { type: 'color', value: f.color || '#ffffff', oninput: (e) => { f.color = e.target.value; save(); } });
     const colorWrap = h('label', { style: f.mode === 'color' ? '' : 'display:none' }, 'Colour', colorInput);
@@ -1117,7 +1248,7 @@ $('#btnNewShow').onclick = () => {
 // ================================================================ OUTPUT WINDOW
 function attachOutput(win) {
   outputWin = win;
-  if (!outputStream) outputStream = engine.canvas.captureStream(30);
+  if (!outputStream) outputStream = engine.outputCanvas.captureStream(30);
   try { win.attachStream(outputStream); } catch (e) { /* window still loading */ }
 }
 window.ezAttachOutput = attachOutput;
@@ -1127,10 +1258,100 @@ $('#btnOutput').onclick = () => {
   if (!outputWin) toast('Pop-up blocked – allow pop-ups for this page to open the output window.', 5000);
 };
 
+
+// ================================================================ sACN CONTROL INPUT (LightKey)
+const controlIn = new ControlInput();
+let controlSource = '';
+function onControlDmx(m) {
+  const c = show.settings.control;
+  if (!c.enabled) return;
+  controlSource = m.source;
+  const actions = controlIn.process(m.data, c.address);
+  let liveChanged = false;
+  for (const a of actions) {
+    if (a.type === 'master') { show.settings.master = a.value; if (a.value > 0 && show.settings.blackout) setBlackout(false); }
+    else if (a.type === 'fade') show.settings.fade = a.value;
+    else if (a.type === 'speed') show.settings.speed = a.value;
+    else if (a.type === 'opacity') {
+      const layer = show.layers[a.layer];
+      if (!layer) continue;
+      layer.opacity = a.value;
+      syncEngineLayers();
+      const el = document.querySelector(`[data-layer-op="${layer.id}"]`);
+      if (el) { el.value = a.value; el.nextSibling.textContent = a.value + '%'; }
+    } else if (a.type === 'clip') {
+      const layer = show.layers[a.layer];
+      if (!layer) continue;
+      if (a.number === 0) engine.clear(layer.id, Number(show.settings.fade));
+      else {
+        const clip = clipsIn(layer.id)[a.number - 1];
+        if (clip) engine.play(layer.id, clip, Number(show.settings.fade));
+      }
+      liveChanged = true;
+    }
+  }
+  if (actions.some((a) => a.type === 'master' || a.type === 'fade' || a.type === 'speed')) refreshControlsUi();
+  if (liveChanged) afterLiveChange();
+  if (actions.length) save();
+  if (currentTab === 'settings') renderControlMonitor();
+}
+
+function updateControlStatus() {
+  const c = show.settings.control;
+  const inp = serverStatus.input || {};
+  const receiving = c.enabled && inp.receiving;
+  const badge = $('#inputStatus');
+  badge.style.display = c.enabled ? '' : 'none';
+  badge.className = 'in-badge' + (receiving ? ' ok' : '');
+  badge.textContent = receiving ? `⇄ ${inp.source || 'sACN'}` : '⇄ no control signal';
+  badge.title = receiving ? `Receiving sACN control on universe ${c.universe}` : `Listening for sACN on universe ${c.universe}`;
+  const st = $('#controlStatus');
+  if (st) {
+    st.className = receiving ? 'ok-text' : 'hint';
+    st.textContent = !c.enabled ? 'Off' : receiving ? `✓ Receiving from "${inp.source || 'unknown'}"` : `Listening on universe ${c.universe}… no signal yet`;
+  }
+}
+
+function renderControlMonitor() {
+  const c = show.settings.control;
+  const vals = controlIn.values();
+  const rows = controlChannelMap().map((ch) => {
+    const layer = ch.layer != null ? show.layers[ch.layer] : null;
+    const label = ch.layer != null ? ch.label.replace(`Layer ${ch.layer + 1}`, `Layer ${ch.layer + 1}${layer ? ` (${layer.name})` : ' (not created)'}`) : ch.label;
+    let now = vals ? vals[ch.offset] : '–';
+    if (vals && ch.label.endsWith('clip') && layer) {
+      const clip = clipsIn(layer.id)[vals[ch.offset] - 1];
+      now = vals[ch.offset] === 0 ? '0 (clear)' : `${vals[ch.offset]}${clip ? ` – ${clip.name}` : ' (no clip)'}`;
+    }
+    return h('tr', {}, h('td', {}, String(c.address + ch.offset)), h('td', {}, label), h('td', { class: 'hint' }, ch.range), h('td', {}, String(now)));
+  });
+  $('#controlMap').replaceChildren(h('table', { class: 'patch-table' },
+    h('thead', {}, h('tr', {}, h('th', {}, 'Address'), h('th', {}, 'Does'), h('th', {}, 'Values'), h('th', {}, 'Now'))),
+    h('tbody', {}, rows)));
+}
+
+function bindControlSettings() {
+  const c = show.settings.control;
+  $('#ctlEnabled').checked = c.enabled;
+  $('#ctlUniverse').value = c.universe;
+  $('#ctlAddress').value = c.address;
+  const commit = () => {
+    controlIn.reset();
+    const used = patchInfo.universes.includes(c.universe);
+    $('#ctlWarning').textContent = used ? `⚠ Universe ${c.universe} is also used by your fixtures' output. Pick a universe nothing else uses.` : '';
+    sendConfig(); save(); updateControlStatus(); renderControlMonitor();
+  };
+  $('#ctlEnabled').onchange = (e) => { c.enabled = e.target.checked; commit(); };
+  $('#ctlUniverse').onchange = (e) => { c.universe = Math.max(1, Math.min(63999, Number(e.target.value) || 100)); commit(); };
+  $('#ctlAddress').onchange = (e) => { c.address = Math.max(1, Math.min(512 - CONTROL_CHANNEL_COUNT + 1, Number(e.target.value) || 1)); e.target.value = c.address; commit(); };
+  $('#ctlCount').textContent = String(CONTROL_CHANNEL_COUNT);
+  commit();
+}
+
 // ================================================================ KEYBOARD
 document.addEventListener('keydown', (e) => {
   if (e.target.matches('input, select, textarea') || dialogStack.length) return;
-  if (e.key >= '1' && e.key <= '9') { const c = show.clips[Number(e.key) - 1]; if (c) playClip(c); }
+  if (e.key >= '1' && e.key <= '9') { const c = clipsIn(selectedLayerId)[Number(e.key) - 1]; if (c) playClip(c); }
   else if (e.key === 'b' || e.key === 'B') setBlackout(!show.settings.blackout);
   else if (e.key === 'Escape') fadeToBlack();
   else if (e.key === 'Delete' && currentTab === 'map' && selected()) {
@@ -1142,12 +1363,19 @@ document.addEventListener('keydown', (e) => {
 function loadShow(data) {
   const d = defaultShow();
   show = { ...d, ...data, settings: { ...d.settings, ...(data.settings || {}), sacn: { ...d.settings.sacn, ...(data.settings?.sacn || {}) }, stage: { ...d.settings.stage, ...(data.settings?.stage || {}) } } };
+  show.settings.control = { ...d.settings.control, ...(data.settings?.control || {}) };
   show.profiles = show.profiles || [];
+  // shows from before layers existed: put every clip on the bottom layer
+  if (!Array.isArray(show.layers) || !show.layers.length) show.layers = defaultLayers();
+  for (const c of show.clips) if (!show.layers.some((l) => l.id === c.layer)) c.layer = show.layers[0].id;
   show.settings.blackout = false;
-  engine.clear(0);
+  engine.clearAll(0);
+  syncEngineLayers();
+  selectedLayerId = show.layers[0].id;
+  controlIn.reset();
   selectedId = null;
   applyResolution();
-  bindControls(); bindSettings(); setFps();
+  bindControls(); bindSettings(); bindControlSettings(); setFps();
   setBlackout(false);
   patchChanged(); renderEditor(); renderDeck(); updateLiveLabel(); updateStatus(); placeViz();
 }
