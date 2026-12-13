@@ -4,8 +4,19 @@
 // Channel layout tokens (per pixel / per light):
 //   R G B  – red, green, blue          W – white (taken out of RGB)
 //   A      – amber                     U or UV – ultraviolet (kept off)
-//   C M Y  – cyan, magenta, yellow     D – dimmer (always full)
+//   C M Y  – cyan, magenta, yellow     D – master dimmer (always full)
+//   I      – intensity (follows the brightness of the picture, for dimmer-only lights)
 //   F      – always full (255)         0 or X – always off
+// Written either compactly ("GRB") or space separated, where a number is a fixed
+// value, e.g. "D R G B W 0 255" (last channel held at 255).
+export const CHANNEL_TYPES = [
+  { token: 'R', label: 'Red' }, { token: 'G', label: 'Green' }, { token: 'B', label: 'Blue' },
+  { token: 'W', label: 'White' }, { token: 'A', label: 'Amber' }, { token: 'UV', label: 'UV (kept off)' },
+  { token: 'C', label: 'Cyan' }, { token: 'M', label: 'Magenta' }, { token: 'Y', label: 'Yellow' },
+  { token: 'D', label: 'Master dimmer (full)' }, { token: 'I', label: 'Intensity (follows picture)' },
+  { token: '0', label: 'Off / not used (0)' }, { token: '255', label: 'Full (255)' }, { token: 'fixed', label: 'Fixed value…' },
+];
+
 export const CHANNEL_PRESETS = [
   { label: 'RGB', value: 'RGB' },
   { label: 'GRB (many pixel strips)', value: 'GRB' },
@@ -17,17 +28,35 @@ export const CHANNEL_PRESETS = [
   { label: 'Dimmer + RGB + Strobe', value: 'DRGB0' },
   { label: 'RGBWA', value: 'RGBWA' },
   { label: 'RGBWAUV', value: 'RGBWAU' },
-  { label: 'Dimmer only (white light)', value: 'D' },
+  { label: 'Dimmer only (white light)', value: 'I' },
 ];
 
+const LETTERS = 'RGBWAUCMYDIF';
 export function parseChannels(str) {
-  const s = String(str || 'RGB').toUpperCase().replace(/UV/g, 'U');
+  const s = String(str || 'RGB').toUpperCase().trim();
   const out = [];
-  for (const ch of s) if ('RGBWAUCMYDFX0'.includes(ch)) out.push(ch === 'X' ? '0' : ch);
+  if (/[\s,]/.test(s)) {
+    for (const tok of s.split(/[\s,]+/)) {
+      if (!tok) continue;
+      if (/^\d+$/.test(tok)) out.push(Math.max(0, Math.min(255, parseInt(tok, 10))));
+      else if (tok === 'UV') out.push('U');
+      else if (tok === 'X') out.push(0);
+      else if (LETTERS.includes(tok[0])) out.push(tok[0]);
+    }
+  } else {
+    for (const ch of s.replace(/UV/g, 'U')) {
+      if (LETTERS.includes(ch)) out.push(ch);
+      else if (ch === '0' || ch === 'X') out.push(0);
+    }
+  }
   return out.length ? out : ['R', 'G', 'B'];
 }
 
+// Fixtures that send DMX (a 'screen' is shown on the HDMI output only).
+export const isDmx = (f) => f.type !== 'screen';
+
 export function cellCount(f) {
+  if (f.type === 'screen') return 0;
   if (f.type === 'bar') return Math.max(1, f.pixels | 0);
   if (f.type === 'matrix') return Math.max(1, f.cols | 0) * Math.max(1, f.rows | 0);
   return 1;
@@ -56,7 +85,7 @@ export function fixtureCells(f) {
       if (start.includes('b')) r = rows - 1 - r;
       cells.push({ x: f.x + ((c + 0.5) / cols) * f.w, y: f.y + ((r + 0.5) / rows) * f.h });
     }
-  } else {
+  } else if (f.type === 'light') {
     cells.push({ x: f.x, y: f.y, r: f.size ?? 0.04 });
   }
   return cells;
@@ -68,6 +97,7 @@ export function computePatch(fixtures) {
   const usage = new Map();      // universe -> Int32Array(513) of fixture index+1
   for (let fi = 0; fi < fixtures.length; fi++) {
     const f = fixtures[fi];
+    if (!isDmx(f)) continue;
     const chans = parseChannels(f.channels);
     const n = chans.length;
     let u = Math.max(1, f.universe | 0);
@@ -129,6 +159,7 @@ export function colorToChannels(rgb, chans, out, offset) {
   const amber = Math.max(0, Math.min(r, g * 1.5) - b);
   for (let k = 0; k < chans.length; k++) {
     let v;
+    if (typeof chans[k] === 'number') { out[offset + k] = chans[k]; continue; }
     switch (chans[k]) {
       case 'R': v = r; break;
       case 'G': v = g; break;
@@ -139,6 +170,7 @@ export function colorToChannels(rgb, chans, out, offset) {
       case 'M': v = 255 - rgb[1]; break;
       case 'Y': v = 255 - rgb[2]; break;
       case 'D': case 'F': v = 255; break;
+      case 'I': v = Math.max(rgb[0], rgb[1], rgb[2]); break;
       default: v = 0;
     }
     out[offset + k] = Math.max(0, Math.min(255, Math.round(v)));
@@ -147,7 +179,15 @@ export function colorToChannels(rgb, chans, out, offset) {
 
 // Build DMX for every universe from an ImageData-like object {data,width,height}.
 // Returns { universes: Map<universe, Uint8Array(512)>, colors: Map<id, [[r,g,b],...]> }
-export function buildDmx(fixtures, img, { patchInfo, identify } = {}) {
+export function hexToRgb(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex || '');
+  const n = m ? parseInt(m[1], 16) : 0xffffff;
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+// level = master intensity 0..1 (only applied to fixed-colour fixtures; the
+// picture already has the master applied).
+export function buildDmx(fixtures, img, { patchInfo, identify, level = 1 } = {}) {
   const { patch } = patchInfo || computePatch(fixtures);
   const universes = new Map();
   const colors = new Map();
@@ -166,6 +206,7 @@ export function buildDmx(fixtures, img, { patchInfo, identify } = {}) {
       let rgb;
       if (ident) rgb = [255, 255, 255];
       else if (f.enabled === false) rgb = [0, 0, 0];
+      else if (f.mode === 'color') rgb = hexToRgb(f.color).map((v) => v * level);
       else rgb = cell.r != null ? sampleArea(img, cell.x, cell.y, cell.r) : sample(img, cell.x, cell.y);
       if (!ident) {
         rgb = rgb.map((v) => {

@@ -4,3 +4,4 @@ media/*
 !media/.gitkeep
 *.log
 .DS_Store
+dist/

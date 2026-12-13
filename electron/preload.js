@@ -1,0 +1,10 @@
+// Small bridge so the page can use a few desktop-only features.
+const { contextBridge, ipcRenderer } = require('electron');
+
+contextBridge.exposeInMainWorld('ezNative', {
+  isApp: true,
+  platform: process.platform,
+  getDisplays: () => ipcRenderer.invoke('ez:displays'),
+  getFolders: () => ipcRenderer.invoke('ez:folders'),
+  openFolder: (which) => ipcRenderer.invoke('ez:openFolder', which),
+});

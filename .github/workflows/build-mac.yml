@@ -1,0 +1,50 @@
+name: Build Mac app
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  mac:
+    runs-on: macos-latest   # Apple Silicon runner
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Tests
+        run: npm test
+
+      - name: Build EZ Media Server.app (Apple Silicon)
+        run: npm run dist:mac
+
+      - name: Upload app
+        uses: actions/upload-artifact@v4
+        with:
+          name: EZ-Media-Server-mac-arm64
+          path: |
+            dist/*.dmg
+            dist/*.zip
+          if-no-files-found: error
+
+      - name: Launch test (start the built app, check it works, quit)
+        run: EZ_SMOKE_TEST=1 "dist/mac-arm64/EZ Media Server.app/Contents/MacOS/EZ Media Server"
+        timeout-minutes: 3
+
+      - name: Attach to GitHub release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.dmg
+            dist/*.zip

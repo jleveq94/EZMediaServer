@@ -2,11 +2,70 @@
   "name": "ezmediaserver",
   "version": "1.0.0",
   "description": "A simple, church-friendly media server that pixel-maps video, worship backgrounds and live inputs to lights over sACN (E1.31).",
-  "main": "server.js",
+  "main": "electron/main.js",
   "scripts": {
     "start": "node server.js",
-    "test": "node test/test.js"
+    "app": "electron .",
+    "test": "node test/test.js",
+    "dist:mac": "electron-builder --mac --arm64",
+    "dist:mac-universal": "electron-builder --mac --universal",
+    "dist:win": "electron-builder --win --x64"
   },
-  "engines": { "node": ">=18" },
-  "license": "MIT"
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
+    "three": "^0.187.0"
+  },
+  "productName": "EZ Media Server",
+  "author": "EZ Media Server",
+  "build": {
+    "appId": "org.ezmediaserver.app",
+    "productName": "EZ Media Server",
+    "copyright": "MIT License",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "server.js",
+      "lib/**",
+      "public/**",
+      "electron/**",
+      "package.json",
+      "!**/*.map"
+    ],
+    "mac": {
+      "category": "public.app-category.video",
+      "target": [
+        {
+          "target": "dmg"
+        },
+        {
+          "target": "zip"
+        }
+      ],
+      "icon": "build/icon.png",
+      "darkModeSupport": true,
+      "hardenedRuntime": false,
+      "identity": null,
+      "extendInfo": {
+        "NSCameraUsageDescription": "EZ Media Server uses cameras and capture cards as live video inputs for your lights.",
+        "NSMicrophoneUsageDescription": "EZ Media Server may access audio from capture cards.",
+        "NSLocalNetworkUsageDescription": "EZ Media Server sends sACN lighting data to fixtures on your local network.",
+        "LSMinimumSystemVersion": "12.0"
+      }
+    },
+    "dmg": {
+      "title": "EZ Media Server"
+    },
+    "win": {
+      "target": "nsis",
+      "icon": "build/icon.png"
+    },
+    "afterPack": "build/afterPack.js"
+  }
 }

@@ -4,7 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>EZ Media Server</title>
+  <link rel="icon" href="icon.png">
   <link rel="stylesheet" href="css/style.css">
+  <script type="importmap">{ "imports": { "three": "./vendor/three/three.module.js" } }</script>
 </head>
 <body>
   <header class="topbar">
@@ -12,6 +14,7 @@
     <nav class="tabs">
       <button data-tab="show" class="active">▶ Show</button>
       <button data-tab="map">💡 Fixtures &amp; Mapping</button>
+      <button data-tab="stage">🎭 Stage View</button>
       <button data-tab="settings">⚙ Settings</button>
     </nav>
     <div class="top-right">
@@ -25,9 +28,13 @@
     <!-- ================= SHOW ================= -->
     <section id="tab-show" class="tab active">
       <div class="show-top">
-        <div class="preview-wrap">
+        <div class="preview-wrap" id="previewWrap">
           <canvas id="showPreview"></canvas>
           <div class="live-label" id="liveLabel">Nothing playing</div>
+          <div class="seg" id="previewToggle">
+            <button data-mode="video" class="active" title="The video picture">Video</button>
+            <button data-mode="stage" title="3D view of your stage and lights">Stage</button>
+          </div>
         </div>
         <div class="panel controls">
           <h3>Live Controls</h3>
@@ -64,12 +71,9 @@
         </div>
         <aside class="map-side">
           <div class="panel">
-            <h3>Add Fixtures</h3>
-            <div class="grid2">
-              <button id="addBar">＋ Pixel Bar / Strip</button>
-              <button id="addBarRow">＋ Row of Pixel Bars</button>
-              <button id="addLight">＋ Light (Par / Wash)</button>
-              <button id="addMatrix">＋ Pixel Matrix / LED Wall</button>
+            <div class="row" style="margin:0">
+              <button id="addFixtures" class="primary big">＋ Add Fixtures</button>
+              <button id="openLibrary" title="Fixture profiles (channel layouts)">📚 Fixture Library</button>
             </div>
           </div>
           <div class="panel">
@@ -83,6 +87,19 @@
           </div>
         </aside>
       </div>
+    </section>
+
+    <!-- ================= STAGE ================= -->
+    <section id="tab-stage" class="tab">
+      <div class="stage-wrap" id="stageWrap">
+        <div class="stage-tools">
+          <button data-view="front">Front</button>
+          <button data-view="side">Side</button>
+          <button data-view="top">Top</button>
+          <label class="haze">Haze <input type="range" id="haze" min="0" max="100" value="60"></label>
+        </div>
+      </div>
+      <p class="hint">Drag to orbit, scroll to zoom, right-drag to pan. Fixtures appear where you placed them on the Fixtures &amp; Mapping view. Set how far each fixture is from the back wall, and which way lights point, in its settings. Stage size is in Settings.</p>
     </section>
 
     <!-- ================= SETTINGS ================= -->
@@ -118,6 +135,19 @@
               <option value="1920x1080">1920 × 1080 (Full HD – for LED walls / projectors)</option>
             </select></label>
           <p class="hint">The Output Window shows the full picture. Drag it onto the screen connected to your LED wall processor or projector and double-click it to go full screen.</p>
+          <div id="appOnly" style="display:none">
+            <label>Output Window screen
+              <select id="outputDisplay"></select></label>
+            <p class="hint">In the app, the Output Window opens full screen on this display automatically.</p>
+          </div>
+        </div>
+        <div class="panel">
+          <h3>Stage (for the visualizer)</h3>
+          <div class="grid2">
+            <label>Stage width (m) <input type="number" id="stageWidth" min="2" max="60" step="0.5"></label>
+            <label>Stage depth (m) <input type="number" id="stageDepth" min="2" max="60" step="0.5"></label>
+          </div>
+          <p class="hint">The video picture is spread across the stage width. A 12 m wide stage means the picture is 12 m × 6.75 m in the visualizer.</p>
         </div>
         <div class="panel">
           <h3>Show File</h3>
@@ -127,12 +157,16 @@
             <label class="button">⬆ Import Show<input type="file" id="importFile" accept=".json" hidden></label>
             <button id="btnNewShow" class="danger">New Show</button>
           </div>
+          <div class="row">
+            <button id="btnMediaFolder">📂 Media Folder</button>
+            <button id="btnShowFolder">📂 Show Folder</button>
+          </div>
+          <p class="hint" id="folderInfo"></p>
         </div>
       </div>
     </section>
   </main>
 
-  <dialog id="dialog"><form method="dialog" class="dialog-inner"><h2 id="dialogTitle"></h2><div id="dialogBody"></div><div class="dialog-buttons" id="dialogButtons"></div></form></dialog>
   <div id="toast"></div>
   <input type="file" id="uploadInput" accept="video/*,image/*" multiple hidden>
 

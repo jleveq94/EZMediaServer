@@ -1,6 +1,8 @@
 // EZ Media Server – control page
 import { Engine, GENERATORS, generatorThumbnail } from './engine.js';
-import { CHANNEL_PRESETS, computePatch, buildDmx, packUniverses, fixtureCells, cellCount } from './mapper.js';
+import { CHANNEL_TYPES, computePatch, buildDmx, packUniverses, fixtureCells, cellCount, parseChannels, isDmx } from './mapper.js';
+import { KINDS, BUILTIN_PROFILES, POSITIONS } from './library.js';
+import { Visualizer, AIM_LABELS } from './visualizer.js';
 
 // ---------------------------------------------------------------- helpers
 const $ = (sel) => document.querySelector(sel);
@@ -25,22 +27,30 @@ function toast(msg, ms = 2500) {
 }
 const clamp01 = (v) => Math.max(0, Math.min(1, v));
 
-// Generic modal dialog. buttons: [{label, value, class}] -> resolves with value.
+// Modal dialogs (they can stack, e.g. building a profile from inside the Add Fixtures wizard).
+// buttons: [{label, value, class}] -> resolves with the clicked value, or null if closed.
+const dialogStack = [];
 function openDialog(title, body, buttons = [{ label: 'Close', value: null }]) {
-  const dlg = $('#dialog');
-  $('#dialogTitle').textContent = title;
-  const b = $('#dialogBody'); b.replaceChildren(body);
-  const bb = $('#dialogButtons'); bb.replaceChildren();
+  const bb = h('div', { class: 'dialog-buttons' });
+  const dlg = h('dialog', {}, h('form', { method: 'dialog', class: 'dialog-inner', onsubmit: (e) => e.preventDefault() },
+    h('h2', {}, title), h('div', { class: 'dialog-body' }, body), bb));
+  document.body.append(dlg);
+  dialogStack.push(dlg);
   return new Promise((resolve) => {
+    let done = false;
+    const finish = (v) => { if (!done) { done = true; resolve(v); } };
     for (const btn of buttons) {
-      bb.append(h('button', { class: btn.class || '', type: 'button', onclick: () => { resolve(btn.value); dlg.close(); } }, btn.label));
+      bb.append(h('button', { class: btn.class || '', type: 'button', onclick: () => { finish(btn.value); dlg.close(); } }, btn.label));
     }
-    // ignore a late 'close' event from a previous dialog if a new one is already open
-    dlg.onclose = () => { if (!dlg.open) resolve(null); };
+    dlg.addEventListener('close', () => {
+      finish(null);
+      dialogStack.splice(dialogStack.indexOf(dlg), 1);
+      dlg.remove();
+    });
     dlg.showModal();
   });
 }
-const closeDialog = () => $('#dialog').close();
+const closeDialog = () => dialogStack[dialogStack.length - 1]?.close();
 
 // ---------------------------------------------------------------- show state
 function defaultShow() {
@@ -50,7 +60,9 @@ function defaultShow() {
     settings: {
       sacn: { mode: 'multicast', unicastIp: '', interfaceIp: '', sourceName: 'EZ Media Server', priority: 100 },
       fps: 40, fade: 1, master: 100, speed: 100, resolution: '960x540', showOverlay: true,
+      stage: { width: 12, depth: 8 }, outputDisplay: '', previewMode: 'video', haze: 60,
     },
+    profiles: [],
     clips: [
       g('Worship Wash', 'wash', '#1a2cff', '#7a1cff'),
       g('Warm Glow', 'solid', '#ff8a1c', '#000000'),
@@ -138,7 +150,7 @@ function sendConfig() {
 function updateStatus() {
   const dot = $('#statusDot'), txt = $('#statusText');
   if (!wsOk) { dot.className = 'dot'; txt.textContent = 'Server not connected'; return; }
-  if (!show.fixtures.length) { dot.className = 'dot idle'; txt.textContent = 'Connected – no fixtures yet'; return; }
+  if (!show.fixtures.some(isDmx)) { dot.className = 'dot idle'; txt.textContent = 'Connected – no DMX fixtures yet'; return; }
   dot.className = serverStatus.packetsPerSec > 0 ? 'dot ok' : 'dot idle';
   const n = patchInfo.universes.length;
   txt.textContent = `sACN: ${n} universe${n === 1 ? '' : 's'} · ${serverStatus.packetsPerSec} pkt/s`;
@@ -146,33 +158,89 @@ function updateStatus() {
 
 // ---------------------------------------------------------------- main loop
 // A worker drives the clock so output keeps running when the tab is in the background.
-const ticker = new Worker(URL.createObjectURL(new Blob(
-  ['let id; onmessage = (e) => { clearInterval(id); id = setInterval(() => postMessage(0), e.data); };'],
-  { type: 'text/javascript' })));
-ticker.onmessage = tick;
+// It only schedules the next frame after the page says the last one is done,
+// so a slow frame can never pile up a backlog of ticks.
+const TICKER_SRC = `
+let interval = 25, next = 0, timer = null, busy = false;
+function schedule() {
+  const now = performance.now();
+  next = Math.max(next + interval, now);
+  timer = setTimeout(() => { timer = null; busy = true; postMessage(0); }, next - now);
+}
+onmessage = (e) => {
+  if (e.data === 'done') { busy = false; schedule(); }
+  else { interval = e.data; if (!timer && !busy) schedule(); }
+};`;
+const ticker = new Worker(URL.createObjectURL(new Blob([TICKER_SRC], { type: 'text/javascript' })));
+ticker.onmessage = () => {
+  try { tick(); } catch (err) { console.error(err); } finally { ticker.postMessage('done'); }
+};
 function setFps() { ticker.postMessage(Math.round(1000 / (Number(show.settings.fps) || 40))); }
 
 let sentEmpty = false;
 function tick() {
   engine.render();
-  if (show.fixtures.length) {
+  const needSample = show.fixtures.some(isDmx) || (vizVisible() && show.fixtures.length);
+  if (needSample) {
     const [sw, sh] = sampleSize();
     if (sampleCanvas.width !== sw || sampleCanvas.height !== sh) { sampleCanvas.width = sw; sampleCanvas.height = sh; }
     sampleCtx.drawImage(engine.canvas, 0, 0, sw, sh);
     const img = sampleCtx.getImageData(0, 0, sw, sh);
-    const { universes, colors } = buildDmx(show.fixtures, img, { patchInfo, identify });
+    const level = show.settings.blackout ? 0 : show.settings.master / 100;
+    const { universes, colors } = buildDmx(show.fixtures, img, { patchInfo, identify, level });
     lastColors = colors;
-    if (wsOk && ws.bufferedAmount < 200000) ws.send(packUniverses(universes));
-    sentEmpty = false;
+    if (universes.size) {
+      if (wsOk && ws.bufferedAmount < 200000) ws.send(packUniverses(universes));
+      sentEmpty = false;
+    } else if (wsOk && !sentEmpty) { ws.send(new Uint8Array(0)); sentEmpty = true; }
+    if (vizVisible() && show.fixtures.some((f) => f.type === 'screen')) viz.setScreenAverage(averageImage(img));
   } else if (wsOk && !sentEmpty) {
     ws.send(new Uint8Array(0)); // tells the server to stop sending old universes
     sentEmpty = true;
   }
-  if (!document.hidden) {
-    if (currentTab === 'show') drawPreview($('#showPreview'), show.settings.showOverlay, false);
-    else if (currentTab === 'map') drawPreview($('#mapCanvas'), true, true);
-  }
 }
+
+// Screen drawing runs at the display's pace, separately from the light output.
+function drawFrame() {
+  if (currentTab === 'show' && show.settings.previewMode !== 'stage') drawPreview($('#showPreview'), show.settings.showOverlay, false);
+  else if (currentTab === 'map') drawPreview($('#mapCanvas'), true, true);
+  if (vizVisible()) viz.render(show.fixtures, lastColors, engine.canvas);
+  requestAnimationFrame(drawFrame);
+}
+
+// ---------------------------------------------------------------- stage visualizer
+// The 3D view is optional: if the computer can't create a WebGL view, everything else keeps working.
+let viz = null;
+try { viz = new Visualizer(); } catch (err) { console.warn('3D stage view unavailable:', err.message); }
+function vizVisible() {
+  return !!viz && !document.hidden && (currentTab === 'stage' || (currentTab === 'show' && show.settings.previewMode === 'stage'));
+}
+function placeViz() {
+  if (!viz) {
+    const msg = '3D stage view is not available on this computer (graphics acceleration is turned off).';
+    if (!$('#stageWrap .viz-error')) $('#stageWrap').append(h('div', { class: 'viz-error' }, msg));
+    $('#showPreview').style.display = '';
+    return;
+  }
+  viz.setStage(show.settings.stage);
+  viz.haze = (show.settings.haze ?? 60) / 100;
+  const stageMode = show.settings.previewMode === 'stage';
+  $('#showPreview').style.display = stageMode ? 'none' : '';
+  document.querySelectorAll('#previewToggle button').forEach((b) => b.classList.toggle('active', b.dataset.mode === (stageMode ? 'stage' : 'video')));
+  if (currentTab === 'stage') viz.attach($('#stageWrap'));
+  else if (currentTab === 'show' && stageMode) viz.attach($('#previewWrap'));
+}
+function averageImage(img) {
+  let r = 0, g = 0, b = 0, n = 0;
+  const d = img.data;
+  for (let i = 0; i < d.length; i += 4 * 97) { r += d[i]; g += d[i + 1]; b += d[i + 2]; n++; }
+  return [r / n, g / n, b / n];
+}
+document.querySelectorAll('#previewToggle button').forEach((b) => b.addEventListener('click', () => {
+  show.settings.previewMode = b.dataset.mode; save(); placeViz();
+}));
+document.querySelectorAll('[data-view]').forEach((b) => b.addEventListener('click', () => viz?.resetView(b.dataset.view)));
+$('#haze').oninput = (e) => { show.settings.haze = Number(e.target.value); if (viz) viz.haze = show.settings.haze / 100; save(); };
 
 // ---------------------------------------------------------------- preview drawing
 function fitCanvas(c) {
@@ -216,6 +284,12 @@ function drawFixture(ctx, f, W, H, dpr, selected, editing) {
       handle(ctx, f.x1 * W, f.y1 * H, dpr, selected, '#22c55e');  // start = green
       handle(ctx, f.x2 * W, f.y2 * H, dpr, selected, '#fff');
     }
+  } else if (f.type === 'screen') {
+    ctx.setLineDash([8 * dpr, 5 * dpr]);
+    ctx.lineWidth = (selected ? 2.5 : 1.5) * dpr; ctx.strokeStyle = selected ? '#3b82f6' : 'rgba(255,255,255,0.8)';
+    ctx.strokeRect(f.x * W, f.y * H, f.w * W, f.h * H);
+    ctx.setLineDash([]);
+    if (editing) handle(ctx, (f.x + f.w) * W, (f.y + f.h) * H, dpr, selected, '#fff');
   } else if (f.type === 'matrix') {
     const cw = (f.w * W) / f.cols, ch = (f.h * H) / f.rows;
     if (cells.length <= 6000) {
@@ -249,7 +323,7 @@ function drawFixture(ctx, f, W, H, dpr, selected, editing) {
 }
 function labelPos(f) {
   if (f.type === 'bar') return { x: Math.min(f.x1, f.x2) + 0.005, y: Math.min(f.y1, f.y2) - 0.02 };
-  if (f.type === 'matrix') return { x: f.x, y: f.y - 0.01 };
+  if (f.type === 'matrix' || f.type === 'screen') return { x: f.x, y: f.y - 0.01 };
   return { x: f.x - (f.size ?? 0.04), y: f.y - (f.size ?? 0.04) * 16 / 9 - 0.01 };
 }
 function handle(ctx, x, y, dpr, big, color) {
@@ -263,7 +337,8 @@ function setTab(name) {
   currentTab = name;
   document.querySelectorAll('.tabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
   document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.id === 'tab-' + name));
-  if (name === 'settings') loadInterfaces();
+  if (name === 'settings') { loadInterfaces(); loadDisplays(); }
+  placeViz();
 }
 document.querySelectorAll('.tabs button').forEach((b) => b.addEventListener('click', () => setTab(b.dataset.tab)));
 
@@ -530,9 +605,9 @@ function nextFreeAddress(channelsPerCell = 3) {
   if (best.a + channelsPerCell - 1 > 512) best = { u: best.u + 1, a: 1 };
   return best;
 }
-function nameFor(base) {
+function nameFor(base, taken = show.fixtures) {
   let n = 1;
-  while (show.fixtures.some((f) => f.name === `${base} ${n}`)) n++;
+  while (taken.some((f) => f.name === `${base} ${n}`)) n++;
   return `${base} ${n}`;
 }
 function addFixture(f) {
@@ -541,81 +616,251 @@ function addFixture(f) {
   patchChanged(); renderEditor(); save(); updateStatus();
 }
 
-$('#addBar').onclick = () => {
-  const { u, a } = nextFreeAddress(3);
-  addFixture({ id: uid(), type: 'bar', name: nameFor('Pixel Bar'), x1: 0.5, y1: 0.85, x2: 0.5, y2: 0.15, pixels: 30, channels: 'RGB', universe: u, address: a, brightness: 100, gamma: 1, ip: '' });
-};
-$('#addLight').onclick = () => {
-  const { u, a } = nextFreeAddress(4);
-  addFixture({ id: uid(), type: 'light', name: nameFor('Light'), x: 0.5, y: 0.5, size: 0.04, channels: 'DRGB', universe: u, address: a, brightness: 100, gamma: 1, ip: '' });
-};
-$('#addMatrix').onclick = () => {
-  const nx = nextFreeAddress(3);
-  const u = nx.a === 1 ? nx.u : nx.u + 1; // a matrix gets its own universe(s)
-  addFixture({ id: uid(), type: 'matrix', name: nameFor('Matrix'), x: 0.1, y: 0.1, w: 0.8, h: 0.8, cols: 32, rows: 18, wiring: 'rows-snake', start: 'tl', channels: 'RGB', universe: u, address: 1, brightness: 100, gamma: 1, ip: '' });
-};
-$('#addBarRow').onclick = async () => {
-  const v = { count: 8, pixels: 30, channels: 'RGB', orient: 'vertical', newUniverse: true, ...nextFreeAddress(3) };
-  const body = h('div', { class: 'editor-grid' },
-    h('label', {}, 'How many bars', h('input', { type: 'number', min: 1, max: 64, value: v.count, oninput: (e) => { v.count = Number(e.target.value); } })),
-    h('label', {}, 'Pixels per bar', h('input', { type: 'number', min: 1, max: 1000, value: v.pixels, oninput: (e) => { v.pixels = Number(e.target.value); } })),
-    h('label', {}, 'Bars stand', h('select', { onchange: (e) => { v.orient = e.target.value; } },
-      h('option', { value: 'vertical' }, 'Upright (vertical)'), h('option', { value: 'horizontal' }, 'Lying down (horizontal)'))),
-    h('label', {}, 'Color order', channelSelect('RGB', (val) => { v.channels = val; })),
-    h('label', {}, 'First universe', h('input', { type: 'number', min: 1, max: 63999, value: v.u, oninput: (e) => { v.u = Number(e.target.value); } })),
-    h('label', {}, 'First address', h('input', { type: 'number', min: 1, max: 512, value: v.a, oninput: (e) => { v.a = Number(e.target.value); } })),
-    h('label', { class: 'check full' }, h('input', { type: 'checkbox', checked: true, onchange: (e) => { v.newUniverse = e.target.checked; } }), 'Start each bar on its own universe (most pixel controllers expect this)'),
-    h('p', { class: 'hint full' }, 'Check your pixel controller or product manual for the number of pixels per bar and the color order. If the colors come out wrong (e.g. red shows as green), change the color order.'));
-  const ok = await openDialog('Add a Row of Pixel Bars', body, [{ label: 'Cancel', value: false }, { label: 'Add Bars', value: true, class: 'primary' }]);
-  if (!ok) return;
-  const n = Math.max(1, Math.min(64, v.count | 0));
-  const chans = v.channels.length;
-  let u = v.u, a = v.a;
-  for (let i = 0; i < n; i++) {
-    const t = (i + 0.5) / n;
-    const geo = v.orient === 'vertical'
-      ? { x1: t, y1: 0.9, x2: t, y2: 0.1 }
-      : { x1: 0.1, y1: t, x2: 0.9, y2: t };
-    show.fixtures.push({ id: uid(), type: 'bar', name: nameFor('Pixel Bar'), ...geo, pixels: v.pixels | 0, channels: v.channels, universe: u, address: a, brightness: 100, gamma: 1, ip: '' });
-    // work out where the next bar starts
-    const p = computePatch(show.fixtures).patch.get(show.fixtures[show.fixtures.length - 1].id);
-    if (v.newUniverse) { u = p.last.u + 1; a = 1; }
-    else { u = p.last.u; a = p.last.a + 1; if (a + chans - 1 > 512) { u++; a = 1; } }
-  }
-  selectedId = show.fixtures[show.fixtures.length - 1].id;
-  patchChanged(); renderEditor(); save(); updateStatus();
-  toast(`Added ${n} pixel bars`);
-};
+const allProfiles = () => [...BUILTIN_PROFILES, ...(show.profiles || [])];
+const profilesFor = (kind) => allProfiles()
+  .filter((p) => p.kind === kind || (kind === 'matrix' && p.kind === 'bar'))
+  .sort((a, b) => (b.kind === kind) - (a.kind === kind));
+function profileById(id) { return allProfiles().find((p) => p.id === id); }
 
-function channelSelect(value, onChange) {
-  const known = CHANNEL_PRESETS.some((p) => p.value === value);
-  const custom = h('input', { value, placeholder: 'e.g. D R G B 0', style: known ? 'display:none;margin-top:6px' : 'margin-top:6px', oninput: (e) => onChange(e.target.value) });
-  const sel = h('select', {
-    onchange: (e) => {
-      if (e.target.value === '__custom') { custom.style.display = ''; custom.focus(); }
-      else { custom.style.display = 'none'; custom.value = e.target.value; onChange(e.target.value); }
+// ---------- Add Fixtures wizard ----------
+const DEFAULT_NAMES = { bar: 'Pixel Bar', light: 'Light', matrix: 'Matrix', screen: 'LED Wall' };
+
+$('#addFixtures').onclick = () => addFixturesWizard();
+$('#openLibrary').onclick = () => libraryDialog();
+
+async function addFixturesWizard(kind) {
+  if (!kind) {
+    const grid = h('div', { class: 'kind-grid' });
+    let chosen = null;
+    for (const [k, info] of Object.entries(KINDS)) {
+      grid.append(h('button', { type: 'button', onclick: () => { chosen = k; closeDialog(); } },
+        h('span', { class: 'kind-icon' }, info.icon), h('b', {}, info.label), h('small', {}, info.desc)));
+    }
+    await openDialog('Add Fixtures – what are you adding?', grid, [{ label: 'Cancel', value: null }]);
+    if (!chosen) return;
+    kind = chosen;
+  }
+  const profiles = profilesFor(kind);
+  const v = {
+    profile: profiles[0], count: kind === 'screen' || kind === 'matrix' ? 1 : (kind === 'bar' ? 8 : 4),
+    name: DEFAULT_NAMES[kind], position: kind === 'light' ? 'truss' : 'backwall', orient: 'vertical',
+    pixels: profiles[0]?.pixels || 30, cols: profiles[0]?.cols || 32, rows: profiles[0]?.rows || 16,
+    newUniverse: kind !== 'light', ...nextFreeAddress(3),
+  };
+  const summary = h('div', { class: 'patch-preview' });
+  const build = () => buildWizardFixtures(kind, v);
+  const refreshSummary = () => {
+    const fx = build();
+    if (kind === 'screen') { summary.replaceChildren(h('p', { class: 'hint' }, 'Video screens don\'t use DMX. They show the Output Window picture in the stage visualizer.')); return; }
+    const { patch } = computePatch([...show.fixtures, ...fx]);
+    const rows = fx.map((f) => {
+      const p = patch.get(f.id);
+      return h('tr', { class: p.conflict ? 'error' : '' }, h('td', {}, f.name), h('td', {}, `Universe ${p.first.u}`), h('td', {}, `Address ${p.first.a}`),
+        h('td', { class: 'hint' }, p.last.u !== p.first.u ? `to U${p.last.u}.${p.last.a}` : `to ${p.last.a}`), h('td', {}, p.conflict ? '⚠ overlaps' : ''));
+    });
+    summary.replaceChildren(
+      h('div', { class: 'hint' }, 'Set each fixture (or your pixel controller) to these addresses:'),
+      h('table', { class: 'patch-table' }, h('tbody', {}, rows)));
+  };
+  const inp = (label, key, attrs = {}) => h('label', {}, label, h('input', {
+    type: 'number', ...attrs, value: v[key],
+    oninput: (e) => { v[key] = e.target.type === 'number' ? Number(e.target.value) : e.target.value; refreshSummary(); },
+  }));
+  const profSel = h('select', {
+    onchange: async (e) => {
+      if (e.target.value === '__new') {
+        const p = await profileBuilder({ kind: kind === 'matrix' ? 'bar' : kind });
+        if (p) {
+          v.profile = p;
+          e.target.insertBefore(h('option', { value: p.id }, p.name + ' ★'), e.target.lastChild);
+        }
+        e.target.value = v.profile?.id;
+        refreshSummary();
+        return;
+      }
+      v.profile = profileById(e.target.value);
+      if (v.profile?.pixels) { v.pixels = v.profile.pixels; pixelsInput && (pixelsInput.querySelector('input').value = v.pixels); }
+      refreshSummary();
     },
-  }, CHANNEL_PRESETS.map((p) => h('option', { value: p.value, selected: p.value === value }, p.label)),
-  h('option', { value: '__custom', selected: !known }, 'Custom…'));
-  return h('div', {}, sel, custom);
+  }, profiles.map((p) => h('option', { value: p.id, selected: p.id === v.profile?.id }, p.name + (p.custom ? ' ★' : ''))),
+  kind !== 'screen' ? h('option', { value: '__new' }, '＋ Build a custom profile…') : null);
+  const pixelsInput = kind === 'bar' ? inp('Pixels per bar', 'pixels', { min: 1, max: 2000 }) : null;
+
+  const body = h('div', { class: 'editor-grid wizard' },
+    h('p', { class: 'hint full' }, KINDS[kind].desc),
+    kind !== 'screen' ? h('label', { class: 'full' }, 'Fixture profile (channel layout from your fixture\'s manual)', profSel) : null,
+    h('label', {}, 'Name', h('input', { value: v.name, oninput: (e) => { v.name = e.target.value || DEFAULT_NAMES[kind]; refreshSummary(); } })),
+    inp('How many', 'count', { min: 1, max: 128 }),
+    pixelsInput,
+    kind === 'bar' ? h('label', {}, 'Bars are', h('select', { onchange: (e) => { v.orient = e.target.value; } },
+      h('option', { value: 'vertical' }, 'Standing up (vertical)'), h('option', { value: 'horizontal' }, 'Lying down (horizontal)'))) : null,
+    kind === 'matrix' ? inp('Pixels across', 'cols', { min: 1, max: 512 }) : null,
+    kind === 'matrix' ? inp('Pixels down', 'rows', { min: 1, max: 512 }) : null,
+    kind !== 'screen' ? h('label', {}, 'Where are they?', h('select', { onchange: (e) => { v.position = e.target.value; } },
+      Object.entries(POSITIONS).map(([k, p]) => h('option', { value: k, selected: k === v.position }, p.label)))) : null,
+    kind !== 'screen' ? inp('First universe', 'u', { min: 1, max: 63999 }) : null,
+    kind !== 'screen' ? inp('First address', 'a', { min: 1, max: 512 }) : null,
+    kind !== 'screen' && kind !== 'matrix' ? h('label', { class: 'check full' }, h('input', {
+      type: 'checkbox', checked: v.newUniverse, onchange: (e) => { v.newUniverse = e.target.checked; refreshSummary(); },
+    }), kind === 'bar' ? 'Start each bar on a new universe (usual for pixel controllers)' : 'Start each light on a new universe') : null,
+    h('div', { class: 'full' }, summary),
+    h('p', { class: 'hint full' }, 'You can drag them into exact place on the Fixtures & Mapping view afterwards.'));
+  refreshSummary();
+  const ok = await openDialog(`Add ${KINDS[kind].label}`, body, [{ label: 'Cancel', value: false }, { label: 'Add to Stage', value: true, class: 'primary' }]);
+  if (ok) commitWizard(build());
+}
+function commitWizard(fx) {
+  if (!fx.length) return;
+  show.fixtures.push(...fx);
+  selectedId = fx[fx.length - 1].id;
+  patchChanged(); renderEditor(); save(); updateStatus();
+  setTab('map');
+  toast(`Added ${fx.length} fixture${fx.length > 1 ? 's' : ''}`);
 }
 
+function buildWizardFixtures(kind, v) {
+  const n = Math.max(1, Math.min(128, v.count | 0));
+  const pos = POSITIONS[v.position] || POSITIONS.backwall;
+  const channels = v.profile?.channels ?? 'RGB';
+  const taken = [...show.fixtures];
+  const out = [];
+  let u = Math.max(1, v.u | 0), a = Math.max(1, v.a | 0);
+  const aim = { truss: 'down', floor: 'up', backwall: 'audience', sides: 'audience' }[v.position];
+  for (let i = 0; i < n; i++) {
+    const t = 0.08 + 0.84 * ((i + 0.5) / n);
+    const side = v.position === 'sides' ? (i % 2 ? 0.96 : 0.04) : null;
+    const sideT = 0.15 + 0.7 * ((Math.floor(i / 2) + 0.5) / Math.ceil(n / 2));
+    const f = {
+      id: uid(), type: kind, name: nameFor(v.name, taken), channels, profile: v.profile?.id,
+      universe: u, address: a, brightness: 100, gamma: kind === 'bar' || kind === 'matrix' ? 2.2 : 1, ip: '', z: pos.z,
+    };
+    taken.push(f);
+    if (kind === 'bar') {
+      f.pixels = Math.max(1, v.pixels | 0);
+      if (v.orient === 'vertical') {
+        const x = side ?? t;
+        const [y1, y2] = v.position === 'truss' ? [0.04, 0.45] : v.position === 'floor' ? [0.96, 0.55] : [0.9, 0.1];
+        Object.assign(f, { x1: x, y1, x2: x, y2 });
+      } else {
+        const seg = 0.84 / n;
+        const y = side != null ? sideT : pos.y;
+        Object.assign(f, side != null ? { x1: side, y1: y, x2: side, y2: y } : { x1: 0.08 + i * seg + seg * 0.04, y1: y, x2: 0.08 + (i + 1) * seg - seg * 0.04, y2: y });
+        if (side != null) { f.y1 = y + 0.1; f.y2 = y - 0.1; }
+      }
+    } else if (kind === 'light') {
+      Object.assign(f, { x: side ?? t, y: side != null ? sideT : pos.y, size: 0.04, aim });
+    } else {
+      // a single screen sits centre stage at half width; several are tiled across
+      const span = kind === 'screen' && n === 1 ? 0.5 : 0.84;
+      const w = Math.min(span, span / n - 0.02);
+      const hh = kind === 'screen' ? Math.min(0.8, w) : Math.min(0.8, w * ((v.rows || 9) / (v.cols || 16)) * (16 / 9));
+      Object.assign(f, { x: (1 - span) / 2 + i * (span / n) + 0.01, y: Math.max(0.02, 0.45 - hh / 2), w, h: hh });
+      if (kind === 'matrix') Object.assign(f, { cols: Math.max(1, v.cols | 0), rows: Math.max(1, v.rows | 0), wiring: 'rows-snake', start: 'tl' });
+      if (kind === 'screen') { delete f.universe; delete f.address; delete f.channels; f.z = 0.15; }
+    }
+    out.push(f);
+    if (kind !== 'screen') {
+      const p = computePatch([f]).patch.get(f.id);
+      const chans = p.channelsPerCell;
+      if (v.newUniverse || kind === 'matrix') { u = p.last.u + 1; a = 1; }
+      else { u = p.last.u; a = p.last.a + 1; if (a + chans - 1 > 512) { u++; a = 1; } }
+    }
+  }
+  return out;
+}
+
+// ---------- Fixture profiles ----------
+function channelsToRows(str) {
+  return parseChannels(str).map((t) => (typeof t === 'number' ? (t === 0 ? '0' : t === 255 ? '255' : { fixed: t }) : t === 'U' ? 'UV' : t));
+}
+
+async function profileBuilder(existing = {}) {
+  const prof = { id: existing.id || 'c-' + uid(), kind: existing.kind || 'light', name: existing.name || '', channels: existing.channels || 'D R G B', custom: true };
+  let rows = channelsToRows(prof.channels);
+  const list = h('div', { class: 'chan-rows' });
+  const preview = h('code', {});
+  const toString = () => rows.map((r) => (typeof r === 'object' ? String(r.fixed) : r)).join(' ');
+  const draw = () => {
+    list.replaceChildren();
+    rows.forEach((r, i) => {
+      const isFixed = typeof r === 'object';
+      const sel = h('select', {
+        onchange: (e) => { rows[i] = e.target.value === 'fixed' ? { fixed: 128 } : e.target.value; draw(); },
+      }, CHANNEL_TYPES.map((c) => h('option', { value: c.token, selected: isFixed ? c.token === 'fixed' : c.token === r }, c.label)));
+      list.append(h('div', { class: 'chan-row' },
+        h('span', { class: 'chan-num' }, `Ch ${i + 1}`), sel,
+        isFixed ? h('input', { type: 'number', min: 0, max: 255, value: r.fixed, style: 'width:80px', oninput: (e) => { r.fixed = Math.max(0, Math.min(255, Number(e.target.value) || 0)); preview.textContent = toString(); } }) : null,
+        h('button', { type: 'button', title: 'Remove channel', onclick: () => { rows.splice(i, 1); draw(); } }, '✕')));
+    });
+    preview.textContent = toString();
+  };
+  draw();
+  const body = h('div', {},
+    h('div', { class: 'editor-grid' },
+      h('label', {}, 'Profile name', h('input', { value: prof.name, placeholder: 'e.g. Chauvet SlimPAR 7-ch', oninput: (e) => { prof.name = e.target.value; } })),
+      h('label', {}, 'Type', h('select', { onchange: (e) => { prof.kind = e.target.value; } },
+        h('option', { value: 'light', selected: prof.kind === 'light' }, 'Light (one colour)'),
+        h('option', { value: 'bar', selected: prof.kind === 'bar' }, 'Pixel product (channels per pixel)')))),
+    h('p', { class: 'hint' }, 'Copy the DMX channel list from your fixture\'s manual (pick the mode you set on the fixture). For channels like strobe, macro or program, choose "Off". If a channel must be at a set value for the light to work, use "Fixed value".'),
+    list,
+    h('div', { class: 'row' }, h('button', { type: 'button', onclick: () => { rows.push('R'); draw(); } }, '＋ Add channel'), h('span', { class: 'hint', style: 'align-self:center' }, 'Layout: '), preview));
+  const ok = await openDialog(existing.id ? 'Edit Fixture Profile' : 'Build a Fixture Profile', body,
+    [{ label: 'Cancel', value: false }, { label: 'Save Profile', value: true, class: 'primary' }]);
+  if (!ok || !rows.length) return null;
+  prof.channels = toString();
+  prof.name = prof.name.trim() || `Custom ${prof.kind === 'bar' ? 'pixel' : 'light'} – ${rows.length} ch`;
+  show.profiles = show.profiles || [];
+  const idx = show.profiles.findIndex((p) => p.id === prof.id);
+  if (idx >= 0) show.profiles[idx] = prof; else show.profiles.push(prof);
+  // fixtures that use this profile pick up the change
+  for (const f of show.fixtures) if (f.profile === prof.id) f.channels = prof.channels;
+  patchChanged(); renderEditor(); save();
+  return prof;
+}
+
+async function libraryDialog() {
+  const list = h('div', { class: 'pick-list' });
+  const draw = () => {
+    list.replaceChildren();
+    for (const p of allProfiles().filter((x) => x.kind !== 'screen')) {
+      const n = parseChannels(p.channels).length;
+      list.append(h('div', { class: 'pick-item' },
+        h('span', {}, KINDS[p.kind]?.icon || '●'),
+        h('span', { class: 'grow', title: p.channels }, p.name, h('br'), h('small', { class: 'hint' }, `${n} ch${p.kind === 'bar' ? ' per pixel' : ''}: ${p.channels}`)),
+        p.custom ? h('button', { type: 'button', onclick: async () => { await profileBuilder(p); draw(); } }, '✎') : h('span', { class: 'hint' }, 'built-in'),
+        p.custom ? h('button', {
+          type: 'button', class: 'danger', onclick: () => {
+            if (!confirm(`Delete profile "${p.name}"? Fixtures using it keep their channels.`)) return;
+            show.profiles = show.profiles.filter((x) => x !== p); save(); draw();
+          },
+        }, '🗑') : null));
+    }
+  };
+  draw();
+  await openDialog('Fixture Library', h('div', {},
+    h('p', { class: 'hint' }, 'Built-in profiles cover the common LED fixture modes. Build your own for fixtures with a different channel list – they are saved with your show (★).'),
+    h('div', { class: 'row' }, h('button', { type: 'button', onclick: async () => { await profileBuilder({}); draw(); } }, '＋ New Profile'))),
+  [{ label: 'Done', value: null, class: 'primary' }]);
+}
+
+// ---------- fixture list / editor ----------
 function addrText(p) {
   if (!p) return '';
   const s = `U${p.first.u}.${p.first.a}`;
   return p.last.u === p.first.u ? `${s}–${p.last.a}` : `${s} → U${p.last.u}.${p.last.a}`;
 }
-const ICON = { bar: '▮', light: '●', matrix: '▦' };
+const ICON = { bar: '▮', light: '●', matrix: '▦', screen: '🖥' };
 function renderFixtureList() {
   const list = $('#fixtureList');
   list.replaceChildren();
-  if (!show.fixtures.length) list.append(h('p', { class: 'hint' }, 'No fixtures yet. Add your pixel bars, lights or LED matrix above, then drag them onto the picture where they are on stage.'));
+  if (!show.fixtures.length) list.append(h('p', { class: 'hint' }, 'No fixtures yet. Click "＋ Add Fixtures" to add your pixel bars, lights, matrix or LED wall.'));
   for (const f of show.fixtures) {
     const p = patchInfo.patch.get(f.id);
     list.append(h('div', {
       class: 'fixture-item' + (f.id === selectedId ? ' selected' : '') + (p?.conflict ? ' conflict' : '') + (f.enabled === false ? ' off' : ''),
       onclick: () => { selectedId = f.id; renderFixtureList(); renderEditor(); },
-    }, h('span', {}, ICON[f.type]), h('span', {}, f.name), h('span', { class: 'addr', title: p?.conflict ? 'Address overlaps another fixture!' : 'Universe.Address' }, (p?.conflict ? '⚠ ' : '') + addrText(p))));
+    }, h('span', {}, ICON[f.type]), h('span', {}, f.name),
+    h('span', { class: 'addr', title: p?.conflict ? 'Address overlaps another fixture!' : 'Universe.Address' }, f.type === 'screen' ? 'HDMI' : (p?.conflict ? '⚠ ' : '') + addrText(p))));
   }
 }
 
@@ -626,7 +871,8 @@ function renderUniverseSummary() {
   const conflicts = show.fixtures.filter((f) => patchInfo.patch.get(f.id)?.conflict);
   el.replaceChildren(
     h('div', {}, `${us.length} universe${us.length > 1 ? 's' : ''}: ${compactRanges(us)}`),
-    conflicts.length ? h('div', { class: 'error' }, `⚠ Overlapping addresses: ${conflicts.map((f) => f.name).join(', ')}`) : null);
+    conflicts.length ? h('div', { class: 'error' }, `⚠ Overlapping addresses: ${conflicts.map((f) => f.name).join(', ')}`) : null,
+    h('div', {}, 'Running LightKey on the same network? Keep its universes different from these.'));
 }
 function compactRanges(nums) {
   const out = []; let s = nums[0], p = nums[0];
@@ -653,14 +899,13 @@ function renderEditor() {
   if (!f) { box.append(h('h3', {}, 'Fixture Settings'), h('p', { class: 'hint' }, 'Select a fixture to edit it.')); return; }
   const changed = (repatch) => { if (repatch) patchChanged(); else renderFixtureList(); save(); updateStatus(); };
   const num = (label, key, opts = {}, repatch = true) => h('label', {}, label, h('input', {
-    type: 'number', value: f[key], min: opts.min, max: opts.max, step: opts.step || 1,
-    oninput: (e) => { const v = Number(e.target.value); if (!Number.isNaN(v)) { f[key] = v; changed(repatch); } },
+    type: 'number', min: opts.min, max: opts.max, step: opts.step || 1, value: f[key] ?? opts.def ?? '',
+    oninput: (e) => { const v = Number(e.target.value); if (!Number.isNaN(v) && e.target.value !== '') { f[key] = v; changed(repatch); } },
   }));
-  const sel = (label, key, options, repatch = false) => h('label', {}, label, h('select', {
-    onchange: (e) => { f[key] = e.target.value; changed(repatch); },
-  }, options.map(([v, l]) => h('option', { value: v, selected: f[key] === v }, l))));
+  const sel = (label, key, options, repatch = false, onAfter) => h('label', {}, label, h('select', {
+    onchange: (e) => { f[key] = e.target.value; changed(repatch); onAfter && onAfter(); },
+  }, options.map(([v, l]) => h('option', { value: v, selected: (f[key] ?? options[0][0]) === v }, l))));
 
-  const p = patchInfo.patch.get(f.id);
   const grid = h('div', { class: 'editor-grid' },
     h('label', { class: 'full' }, 'Name', h('input', { value: f.name, oninput: (e) => { f.name = e.target.value; changed(false); } })));
 
@@ -673,41 +918,73 @@ function renderEditor() {
   if (f.type === 'light') {
     grid.append(h('label', { class: 'full' }, 'Color sample size', h('input', { type: 'range', min: 0.005, max: 0.25, step: 0.005, value: f.size ?? 0.04, oninput: (e) => { f.size = Number(e.target.value); } })));
   }
-  grid.append(h('label', { class: 'full' }, f.type === 'light' ? 'Channel layout' : 'Color order (per pixel)', channelSelect(f.channels, (v) => { f.channels = v; changed(true); })));
-  grid.append(num('Universe', 'universe', { min: 1, max: 63999 }), num('Start address', 'address', { min: 1, max: 512 }));
-  grid.append(h('div', { class: 'full hint', id: 'patchHint' }));
-  grid.append(h('label', { class: 'full' }, 'Brightness', h('input', { type: 'range', min: 0, max: 100, value: f.brightness ?? 100, oninput: (e) => { f.brightness = Number(e.target.value); save(); } })));
-  const gammaSel = h('select', { onchange: (e) => { f.gamma = Number(e.target.value); save(); } },
-    [['1', 'Linear (normal)'], ['1.8', 'Punchy (gamma 1.8)'], ['2.2', 'Pixel LEDs (gamma 2.2)']].map(([v, l]) => h('option', { value: v }, l)));
-  gammaSel.value = String(f.gamma ?? 1);
-  grid.append(h('label', {}, 'Color response', gammaSel));
-  grid.append(h('label', {}, 'Controller IP (optional)', h('input', { value: f.ip || '', placeholder: 'uses Settings', onchange: (e) => { f.ip = e.target.value.trim(); changed(true); } })));
-  grid.append(h('label', { class: 'check full' }, h('input', { type: 'checkbox', checked: f.enabled !== false, onchange: (e) => { f.enabled = e.target.checked; changed(false); } }), 'Output enabled'));
 
+  if (f.type !== 'screen') {
+    // profile + channels
+    const kindForProfiles = f.type === 'matrix' ? 'bar' : f.type;
+    const profiles = allProfiles().filter((p) => p.kind === kindForProfiles || (f.type === 'matrix' && p.kind === 'matrix'));
+    const chanInput = h('input', { value: f.channels, title: 'Channel layout. Letters R G B W A UV D I, 0 = off, numbers = fixed value', onchange: (e) => { f.channels = e.target.value; f.profile = null; changed(true); renderEditor(); } });
+    const match = profiles.find((p) => p.id === f.profile) || profiles.find((p) => p.channels.replace(/\s/g, '') === String(f.channels).replace(/\s/g, ''));
+    const profSel = h('select', {
+      onchange: async (e) => {
+        if (e.target.value === '__new') { const p = await profileBuilder({ kind: kindForProfiles }); if (p) { f.profile = p.id; f.channels = p.channels; changed(true); } renderEditor(); return; }
+        if (e.target.value === '__custom') return;
+        const p = profileById(e.target.value); f.profile = p.id; f.channels = p.channels; changed(true); renderEditor();
+      },
+    }, profiles.map((p) => h('option', { value: p.id, selected: match?.id === p.id }, p.name + (p.custom ? ' ★' : ''))),
+    h('option', { value: '__custom', selected: !match }, 'Custom layout (below)'),
+    h('option', { value: '__new' }, '＋ Build a custom profile…'));
+    grid.append(h('label', { class: 'full' }, 'Profile', profSel));
+    grid.append(h('label', { class: 'full' }, f.type === 'light' ? 'Channel layout' : 'Colour order (per pixel)', chanInput));
+    grid.append(num('Universe', 'universe', { min: 1, max: 63999 }), num('Start address', 'address', { min: 1, max: 512 }));
+    grid.append(h('div', { class: 'full hint', id: 'patchHint' }));
+
+    // what it shows
+    const colorInput = h('input', { type: 'color', value: f.color || '#ffffff', oninput: (e) => { f.color = e.target.value; save(); } });
+    const colorWrap = h('label', { style: f.mode === 'color' ? '' : 'display:none' }, 'Colour', colorInput);
+    grid.append(sel('Shows', 'mode', [['video', 'The video (pixel-mapped)'], ['color', 'A fixed colour']], false, () => { colorWrap.style.display = f.mode === 'color' ? '' : 'none'; }), colorWrap);
+    if (f.mode !== 'color') grid.append(h('span', {}));
+
+    grid.append(h('label', { class: 'full' }, 'Brightness', h('input', { type: 'range', min: 0, max: 100, value: f.brightness ?? 100, oninput: (e) => { f.brightness = Number(e.target.value); save(); } })));
+    const gammaSel = h('select', { onchange: (e) => { f.gamma = Number(e.target.value); save(); } },
+      [['1', 'Linear (normal)'], ['1.8', 'Punchy (gamma 1.8)'], ['2.2', 'Pixel LEDs (gamma 2.2)']].map(([v, l]) => h('option', { value: v }, l)));
+    gammaSel.value = String(f.gamma ?? 1);
+    grid.append(h('label', {}, 'Color response', gammaSel));
+    grid.append(h('label', {}, 'Controller IP (optional)', h('input', { value: f.ip || '', placeholder: 'uses Settings', onchange: (e) => { f.ip = e.target.value.trim(); changed(true); } })));
+  }
+
+  // stage placement for the visualizer
+  grid.append(num('Distance from back wall (m)', 'z', { min: 0, max: 30, step: 0.1, def: 0.3 }, false));
+  if (f.type === 'light') grid.append(sel('Pointing', 'aim', Object.entries(AIM_LABELS)));
+  if (f.type !== 'screen') grid.append(h('label', { class: 'check full' }, h('input', { type: 'checkbox', checked: f.enabled !== false, onchange: (e) => { f.enabled = e.target.checked; changed(false); } }), 'Output enabled'));
+
+  const p = patchInfo.patch.get(f.id);
   const actions = h('div', { class: 'row' },
-    h('button', { title: 'Light this fixture up full white for 3 seconds', onclick: () => { identify.set(f.id, Date.now() + 3000); } }, '💡 Identify'),
+    f.type !== 'screen' ? h('button', { title: 'Light this fixture up full white for 3 seconds', onclick: () => { identify.set(f.id, Date.now() + 3000); } }, '💡 Identify') : null,
     f.type === 'bar' ? h('button', { title: 'Swap which end is pixel 1', onclick: () => { [f.x1, f.y1, f.x2, f.y2] = [f.x2, f.y2, f.x1, f.y1]; save(); } }, '⇅ Flip Direction') : null,
     h('button', {
       onclick: () => {
         const copy = { ...structuredClone(f), id: uid(), name: nameFor(f.name.replace(/\s*\d+$/, '')) };
-        const nx = nextFreeAddress(p?.channelsPerCell || 3);
-        Object.assign(copy, f.type === 'matrix' ? { universe: nx.a === 1 ? nx.u : nx.u + 1, address: 1 } : { universe: nx.u, address: nx.a });
+        if (f.type !== 'screen') {
+          const nx = nextFreeAddress(p?.channelsPerCell || 3);
+          Object.assign(copy, f.type === 'matrix' ? { universe: nx.a === 1 ? nx.u : nx.u + 1, address: 1 } : { universe: nx.u, address: nx.a });
+        }
         if (copy.type === 'bar') { copy.x1 = clamp01(copy.x1 + 0.05); copy.x2 = clamp01(copy.x2 + 0.05); }
         else copy.x = clamp01(copy.x + 0.05);
         addFixture(copy);
       },
     }, '⧉ Duplicate'),
-    h('button', {
-      class: 'danger', onclick: () => {
-        if (!confirm(`Remove ${f.name}?`)) return;
-        show.fixtures = show.fixtures.filter((x) => x !== f); selectedId = null;
-        patchChanged(); renderEditor(); save(); updateStatus();
-      },
-    }, '🗑 Remove'));
-  updatePatchHint();
+    h('button', { class: 'danger', onclick: () => removeFixture(f) }, '🗑 Remove'));
+  updatePatchHintLater();
   box.append(h('h3', {}, 'Fixture Settings'), grid, actions,
     f.type === 'bar' ? h('p', { class: 'hint' }, 'The green handle is pixel 1 (where the data cable plugs in).') : null,
-    f.type === 'matrix' ? h('p', { class: 'hint' }, 'For an LED wall driven by its own video processor (Novastar, Brompton…), use the Output Window instead – no mapping needed.') : null);
+    f.type === 'screen' ? h('p', { class: 'hint' }, 'A video screen shows the part of the picture it covers. Drag its corner to size it. Send the real picture to the wall with the Output Window.') : null);
+}
+function updatePatchHintLater() { setTimeout(updatePatchHint, 0); }
+function removeFixture(f) {
+  if (!confirm(`Remove ${f.name}?`)) return;
+  show.fixtures = show.fixtures.filter((x) => x !== f); selectedId = null;
+  patchChanged(); renderEditor(); save(); updateStatus();
 }
 
 // ---- map canvas mouse interaction
@@ -724,7 +1001,7 @@ function hitTest(m) {
     if (f.type === 'bar') {
       if (near(f.x1, f.y1)) return { f, part: 'p1' };
       if (near(f.x2, f.y2)) return { f, part: 'p2' };
-    } else if (f.type === 'matrix') {
+    } else if (f.type === 'matrix' || f.type === 'screen') {
       if (near(f.x + f.w, f.y + f.h)) return { f, part: 'corner' };
     } else if (near(f.x + (f.size ?? 0.04), f.y)) return { f, part: 'radius' };
   }
@@ -734,7 +1011,7 @@ function hitTest(m) {
       const L = (bx - ax) ** 2 + (by - ay) ** 2 || 1;
       const t = Math.max(0, Math.min(1, ((px - ax) * (bx - ax) + (py - ay) * (by - ay)) / L));
       if (Math.hypot(px - (ax + t * (bx - ax)), py - (ay + t * (by - ay))) < 10) return { f, part: 'body' };
-    } else if (f.type === 'matrix') {
+    } else if (f.type === 'matrix' || f.type === 'screen') {
       if (m.x >= f.x && m.x <= f.x + f.w && m.y >= f.y && m.y <= f.y + f.h) return { f, part: 'body' };
     } else {
       const r = Math.max((f.size ?? 0.04) * m.pxW, 10);
@@ -762,7 +1039,7 @@ mapCanvas.addEventListener('pointermove', (e) => {
       dx = Math.max(-Math.min(orig.x1, orig.x2), Math.min(1 - Math.max(orig.x1, orig.x2), dx));
       dy = Math.max(-Math.min(orig.y1, orig.y2), Math.min(1 - Math.max(orig.y1, orig.y2), dy));
       f.x1 = snap(orig.x1 + dx); f.x2 = snap(orig.x2 + dx); f.y1 = snap(orig.y1 + dy); f.y2 = snap(orig.y2 + dy);
-    } else if (f.type === 'matrix') {
+    } else if (f.type === 'matrix' || f.type === 'screen') {
       f.x = snap(Math.max(0, Math.min(1 - f.w, orig.x + dx))); f.y = snap(Math.max(0, Math.min(1 - f.h, orig.y + dy)));
     } else { f.x = snap(clamp01(orig.x + dx)); f.y = snap(clamp01(orig.y + dy)); }
   } else if (part === 'p1') { f.x1 = snap(clamp01(m.x)); f.y1 = snap(clamp01(m.y)); }
@@ -788,7 +1065,24 @@ function bindSettings() {
   $('#sacnInterface').onchange = (e) => { sc.interfaceIp = e.target.value; commit(); };
   $('#fps').onchange = (e) => { s.fps = Number(e.target.value); setFps(); save(); };
   $('#resolution').onchange = (e) => { s.resolution = e.target.value; applyResolution(); save(); };
+  $('#stageWidth').value = s.stage.width; $('#stageDepth').value = s.stage.depth;
+  $('#stageWidth').onchange = (e) => { s.stage.width = Math.max(2, Math.min(60, Number(e.target.value) || 12)); placeViz(); save(); };
+  $('#stageDepth').onchange = (e) => { s.stage.depth = Math.max(2, Math.min(60, Number(e.target.value) || 8)); placeViz(); save(); };
+  $('#outputDisplay').onchange = (e) => { s.outputDisplay = e.target.value; save(); };
+  $('#haze').value = s.haze ?? 60;
 }
+async function loadDisplays() {
+  if (!window.ezNative) return;
+  $('#appOnly').style.display = '';
+  const sel = $('#outputDisplay');
+  const list = await window.ezNative.getDisplays();
+  sel.replaceChildren(h('option', { value: '' }, 'Automatic (first external screen)'), ...list.map((d) => h('option', { value: String(d.id) }, d.label)));
+  sel.value = show.settings.outputDisplay || '';
+  const folders = await window.ezNative.getFolders();
+  $('#folderInfo').textContent = `Media: ${folders.media}`;
+}
+$('#btnMediaFolder').onclick = () => window.ezNative?.openFolder('media');
+$('#btnShowFolder').onclick = () => window.ezNative?.openFolder('show');
 async function loadInterfaces() {
   const sel = $('#sacnInterface');
   try {
@@ -829,33 +1123,33 @@ function attachOutput(win) {
 window.ezAttachOutput = attachOutput;
 $('#btnOutput').onclick = () => {
   if (outputWin && !outputWin.closed) { outputWin.focus(); return; }
-  outputWin = window.open('output.html', 'ezoutput', 'width=960,height=540');
+  outputWin = window.open('output.html?display=' + encodeURIComponent(show.settings.outputDisplay || ''), 'ezoutput', 'width=960,height=540');
   if (!outputWin) toast('Pop-up blocked – allow pop-ups for this page to open the output window.', 5000);
 };
 
 // ================================================================ KEYBOARD
 document.addEventListener('keydown', (e) => {
-  if (e.target.matches('input, select, textarea') || $('#dialog').open) return;
+  if (e.target.matches('input, select, textarea') || dialogStack.length) return;
   if (e.key >= '1' && e.key <= '9') { const c = show.clips[Number(e.key) - 1]; if (c) playClip(c); }
   else if (e.key === 'b' || e.key === 'B') setBlackout(!show.settings.blackout);
   else if (e.key === 'Escape') fadeToBlack();
   else if (e.key === 'Delete' && currentTab === 'map' && selected()) {
-    const f = selected();
-    if (confirm(`Remove ${f.name}?`)) { show.fixtures = show.fixtures.filter((x) => x !== f); selectedId = null; patchChanged(); renderEditor(); save(); }
+    removeFixture(selected());
   }
 });
 
 // ================================================================ STARTUP
 function loadShow(data) {
   const d = defaultShow();
-  show = { ...d, ...data, settings: { ...d.settings, ...(data.settings || {}), sacn: { ...d.settings.sacn, ...(data.settings?.sacn || {}) } } };
+  show = { ...d, ...data, settings: { ...d.settings, ...(data.settings || {}), sacn: { ...d.settings.sacn, ...(data.settings?.sacn || {}) }, stage: { ...d.settings.stage, ...(data.settings?.stage || {}) } } };
+  show.profiles = show.profiles || [];
   show.settings.blackout = false;
   engine.clear(0);
   selectedId = null;
   applyResolution();
   bindControls(); bindSettings(); setFps();
   setBlackout(false);
-  patchChanged(); renderEditor(); renderDeck(); updateLiveLabel(); updateStatus();
+  patchChanged(); renderEditor(); renderDeck(); updateLiveLabel(); updateStatus(); placeViz();
 }
 
 (async function init() {
@@ -864,6 +1158,7 @@ function loadShow(data) {
   loadShow(data || defaultShow());
   if (!data) save();
   connect();
+  requestAnimationFrame(drawFrame);
   window.addEventListener('beforeunload', (e) => {
     // Closing this page stops the light output – make sure that's intended.
     if (show.fixtures.length) { e.preventDefault(); e.returnValue = ''; }

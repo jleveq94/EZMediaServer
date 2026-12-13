@@ -21,7 +21,7 @@ async function test(name, fn) {
   console.log('Mapper');
   await test('parses channel layouts', () => {
     assert.deepStrictEqual(M.parseChannels('GRB'), ['G', 'R', 'B']);
-    assert.deepStrictEqual(M.parseChannels('D R G B UV x'), ['D', 'R', 'G', 'B', 'U', '0']);
+    assert.deepStrictEqual(M.parseChannels('D R G B UV x'), ['D', 'R', 'G', 'B', 'U', 0]);
   });
   await test('pixels never split across universes', () => {
     const f = { id: 'a', type: 'bar', x1: 0, y1: 0, x2: 1, y2: 0, pixels: 200, channels: 'RGB', universe: 1, address: 1 };
@@ -62,6 +62,28 @@ async function test(name, fn) {
     const f = { id: 'x', type: 'light', x: 0.5, y: 0.5, channels: 'RGB', universe: 1, address: 1 };
     const { universes } = M.buildDmx([f], img, { identify: new Map([['x', Date.now() + 1000]]) });
     assert.deepStrictEqual([...universes.get(1).slice(0, 3)], [255, 255, 255]);
+  });
+
+  await test('space-separated layouts with fixed values and intensity', () => {
+    assert.deepStrictEqual(M.parseChannels('D R G B W 0 255'), ['D', 'R', 'G', 'B', 'W', 0, 255]);
+    assert.deepStrictEqual(M.parseChannels('RGB0'), ['R', 'G', 'B', 0]);
+    const img = { width: 1, height: 1, data: new Uint8ClampedArray([200, 100, 50, 255]) };
+    const f = { id: 'x', type: 'light', x: 0.5, y: 0.5, channels: 'I 128 R', universe: 1, address: 1 };
+    const { universes } = M.buildDmx([f], img);
+    assert.deepStrictEqual([...universes.get(1).slice(0, 3)], [200, 128, 200]);
+  });
+  await test('fixed-colour fixtures follow the master level', () => {
+    const img = { width: 1, height: 1, data: new Uint8ClampedArray([0, 0, 0, 255]) };
+    const f = { id: 'x', type: 'light', x: 0.5, y: 0.5, channels: 'RGB', universe: 1, address: 1, mode: 'color', color: '#ff8000' };
+    const { universes } = M.buildDmx([f], img, { level: 0.5 });
+    assert.deepStrictEqual([...universes.get(1).slice(0, 3)], [128, 64, 0]);
+  });
+  await test('video screens use no DMX', () => {
+    const s = { id: 's', type: 'screen', x: 0, y: 0, w: 1, h: 1 };
+    const l = { id: 'l', type: 'light', x: 0, y: 0, channels: 'RGB', universe: 1, address: 1 };
+    const { patch, universes } = M.computePatch([s, l]);
+    assert.ok(!patch.has('s'));
+    assert.deepStrictEqual(universes, [1]);
   });
 
   console.log('sACN');
