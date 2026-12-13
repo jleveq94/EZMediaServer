@@ -1,0 +1,12 @@
+{
+  "name": "ezmediaserver",
+  "version": "1.0.0",
+  "description": "A simple, church-friendly media server that pixel-maps video, worship backgrounds and live inputs to lights over sACN (E1.31).",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test/test.js"
+  },
+  "engines": { "node": ">=18" },
+  "license": "MIT"
+}

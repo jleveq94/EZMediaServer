@@ -1,0 +1,205 @@
+#!/usr/bin/env node
+// EZ Media Server – a simple media server that pixel-maps video onto lights over sACN.
+'use strict';
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+const { exec } = require('child_process');
+const { SacnSender } = require('./lib/sacn');
+const { handleUpgrade } = require('./lib/websocket');
+
+const PORT = Number(process.env.PORT) || 8080;
+const HOST = process.env.HOST || '127.0.0.1';
+const ROOT = __dirname;
+const PUBLIC_DIR = path.join(ROOT, 'public');
+const MEDIA_DIR = path.join(ROOT, 'media');
+const DATA_DIR = path.join(ROOT, 'data');
+const SHOW_FILE = path.join(DATA_DIR, 'show.json');
+
+for (const d of [MEDIA_DIR, DATA_DIR]) fs.mkdirSync(d, { recursive: true });
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif', '.webp': 'image/webp', '.bmp': 'image/bmp', '.ico': 'image/x-icon',
+  '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.mov': 'video/quicktime', '.webm': 'video/webm', '.ogv': 'video/ogg', '.mkv': 'video/x-matroska',
+};
+const MEDIA_EXT = new Set(['.mp4', '.m4v', '.mov', '.webm', '.ogv', '.mkv', '.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp']);
+
+const sacn = new SacnSender();
+
+// ---------- helpers ----------
+function sendJson(res, code, obj) {
+  const body = JSON.stringify(obj);
+  res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+  res.end(body);
+}
+
+function readBody(req, limit = 10 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = []; let size = 0;
+    req.on('data', (c) => { size += c.length; if (size > limit) { reject(new Error('too large')); req.destroy(); } else chunks.push(c); });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
+function safeName(name) {
+  const base = path.basename(String(name || '')).replace(/[^\w.\- ()]+/g, '_').trim();
+  return base && !base.startsWith('.') ? base : null;
+}
+
+function serveFile(req, res, file) {
+  fs.stat(file, (err, st) => {
+    if (err || !st.isFile()) { res.writeHead(404); res.end('Not found'); return; }
+    const type = MIME[path.extname(file).toLowerCase()] || 'application/octet-stream';
+    const range = req.headers.range;
+    if (range) { // needed for video seeking / looping
+      const m = /bytes=(\d*)-(\d*)/.exec(range);
+      let start = m && m[1] ? parseInt(m[1], 10) : 0;
+      let end = m && m[2] ? parseInt(m[2], 10) : st.size - 1;
+      if (m && !m[1] && m[2]) { start = Math.max(0, st.size - parseInt(m[2], 10)); end = st.size - 1; }
+      if (start >= st.size || end >= st.size || start > end) {
+        res.writeHead(416, { 'Content-Range': `bytes */${st.size}` }); res.end(); return;
+      }
+      res.writeHead(206, {
+        'Content-Type': type, 'Accept-Ranges': 'bytes',
+        'Content-Range': `bytes ${start}-${end}/${st.size}`, 'Content-Length': end - start + 1,
+      });
+      fs.createReadStream(file, { start, end }).pipe(res);
+    } else {
+      res.writeHead(200, { 'Content-Type': type, 'Content-Length': st.size, 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-cache' });
+      if (req.method === 'HEAD') res.end(); else fs.createReadStream(file).pipe(res);
+    }
+  });
+}
+
+function listMedia() {
+  return fs.readdirSync(MEDIA_DIR)
+    .filter((f) => MEDIA_EXT.has(path.extname(f).toLowerCase()))
+    .map((f) => {
+      const st = fs.statSync(path.join(MEDIA_DIR, f));
+      const ext = path.extname(f).toLowerCase();
+      const kind = ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp'].includes(ext) ? 'image' : 'video';
+      return { name: f, url: '/media/' + encodeURIComponent(f), kind, size: st.size };
+    })
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function listInterfaces() {
+  const out = [];
+  for (const [name, addrs] of Object.entries(os.networkInterfaces())) {
+    for (const a of addrs || []) if (a.family === 'IPv4' || a.family === 4) out.push({ name, address: a.address, internal: a.internal });
+  }
+  return out;
+}
+
+// ---------- HTTP ----------
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, 'http://localhost');
+  const p = decodeURIComponent(url.pathname);
+  try {
+    if (p === '/api/show' && req.method === 'GET') {
+      if (!fs.existsSync(SHOW_FILE)) return sendJson(res, 200, null);
+      return sendJson(res, 200, JSON.parse(fs.readFileSync(SHOW_FILE, 'utf8')));
+    }
+    if (p === '/api/show' && req.method === 'PUT') {
+      const body = await readBody(req);
+      JSON.parse(body.toString('utf8')); // validate
+      const tmp = SHOW_FILE + '.tmp';
+      fs.writeFileSync(tmp, body);
+      fs.renameSync(tmp, SHOW_FILE);
+      return sendJson(res, 200, { ok: true });
+    }
+    if (p === '/api/media' && req.method === 'GET') return sendJson(res, 200, listMedia());
+    if (p === '/api/upload' && req.method === 'POST') {
+      const name = safeName(url.searchParams.get('name'));
+      if (!name || !MEDIA_EXT.has(path.extname(name).toLowerCase())) return sendJson(res, 400, { error: 'Unsupported file type' });
+      let target = path.join(MEDIA_DIR, name);
+      for (let i = 2; fs.existsSync(target); i++) {
+        const ext = path.extname(name);
+        target = path.join(MEDIA_DIR, `${path.basename(name, ext)} (${i})${ext}`);
+      }
+      const out = fs.createWriteStream(target);
+      req.pipe(out);
+      out.on('finish', () => sendJson(res, 200, { ok: true, name: path.basename(target) }));
+      out.on('error', (e) => sendJson(res, 500, { error: e.message }));
+      return;
+    }
+    if (p.startsWith('/api/media/') && req.method === 'DELETE') {
+      const name = safeName(p.slice('/api/media/'.length));
+      if (!name) return sendJson(res, 400, { error: 'bad name' });
+      fs.rmSync(path.join(MEDIA_DIR, name), { force: true });
+      return sendJson(res, 200, { ok: true });
+    }
+    if (p === '/api/interfaces') return sendJson(res, 200, listInterfaces());
+    if (p === '/api/status') return sendJson(res, 200, { packetsSent: sacn.packetsSent, universes: [...sacn.lastData.keys()] });
+
+    if (p.startsWith('/media/')) {
+      const name = safeName(p.slice('/media/'.length));
+      if (!name) { res.writeHead(404); res.end(); return; }
+      return serveFile(req, res, path.join(MEDIA_DIR, name));
+    }
+    // static files
+    let file = path.normalize(path.join(PUBLIC_DIR, p === '/' ? 'index.html' : p));
+    if (!file.startsWith(PUBLIC_DIR)) { res.writeHead(403); res.end(); return; }
+    return serveFile(req, res, file);
+  } catch (err) {
+    console.error(err);
+    sendJson(res, 500, { error: err.message });
+  }
+});
+
+// ---------- WebSocket: the control page streams DMX frames here ----------
+// Binary message: repeated [uint16 universe][uint16 length][length bytes of DMX]
+// Text message:   {"type":"config","sacn":{...}}
+const clients = new Set();
+server.on('upgrade', (req, socket) => {
+  if (!req.url.startsWith('/ws')) { socket.destroy(); return; }
+  handleUpgrade(req, socket, (ws) => {
+    clients.add(ws);
+    ws.on('close', () => clients.delete(ws));
+    ws.on('message', (msg, isBinary) => {
+      if (isBinary) {
+        const seen = [];
+        let off = 0;
+        while (off + 4 <= msg.length) {
+          const universe = msg.readUInt16BE(off);
+          const len = msg.readUInt16BE(off + 2);
+          off += 4;
+          sacn.send(universe, msg.subarray(off, off + len));
+          seen.push(universe);
+          off += len;
+        }
+        sacn.retain(seen);
+      } else {
+        try {
+          const data = JSON.parse(msg);
+          if (data.type === 'config' && data.sacn) sacn.configure(data.sacn);
+        } catch (e) { /* ignore bad message */ }
+      }
+    });
+  });
+});
+
+let lastCount = 0;
+setInterval(() => {
+  const pps = sacn.packetsSent - lastCount;
+  lastCount = sacn.packetsSent;
+  const msg = JSON.stringify({ type: 'status', packetsPerSec: pps, universes: sacn.lastData.size });
+  for (const c of clients) c.send(msg);
+}, 1000);
+
+server.listen(PORT, HOST, () => {
+  const url = `http://localhost:${PORT}`;
+  console.log('');
+  console.log('  EZ Media Server is running.');
+  console.log(`  Open ${url} in Chrome or Edge.`);
+  console.log('  Press Ctrl+C to stop.');
+  console.log('');
+  if (!process.env.NO_BROWSER) {
+    const cmd = process.platform === 'win32' ? `start "" "${url}"` : process.platform === 'darwin' ? `open "${url}"` : `xdg-open "${url}"`;
+    exec(cmd, () => {});
+  }
+});

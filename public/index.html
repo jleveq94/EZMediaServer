@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>EZ Media Server</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="logo">EZ</span> Media Server</div>
+    <nav class="tabs">
+      <button data-tab="show" class="active">▶ Show</button>
+      <button data-tab="map">💡 Fixtures &amp; Mapping</button>
+      <button data-tab="settings">⚙ Settings</button>
+    </nav>
+    <div class="top-right">
+      <div class="status" title="sACN output status"><span id="statusDot" class="dot"></span><span id="statusText">Connecting…</span></div>
+      <button id="btnOutput" title="Open a window you can drag to a projector or LED wall processor">🖥 Output Window</button>
+      <button id="btnBlackout" class="blackout" title="Keyboard: B">Blackout</button>
+    </div>
+  </header>
+
+  <main>
+    <!-- ================= SHOW ================= -->
+    <section id="tab-show" class="tab active">
+      <div class="show-top">
+        <div class="preview-wrap">
+          <canvas id="showPreview"></canvas>
+          <div class="live-label" id="liveLabel">Nothing playing</div>
+        </div>
+        <div class="panel controls">
+          <h3>Live Controls</h3>
+          <label class="slider">Master Intensity <output id="masterVal">100%</output>
+            <input type="range" id="master" min="0" max="100" value="100"></label>
+          <label class="slider">Speed <output id="speedVal">100%</output>
+            <input type="range" id="speed" min="10" max="300" value="100"></label>
+          <label class="slider">Fade Time <output id="fadeVal">1.0 s</output>
+            <input type="range" id="fade" min="0" max="100" value="10"></label>
+          <div class="row">
+            <button id="btnClear" class="wide">Fade to Black</button>
+          </div>
+          <label class="check"><input type="checkbox" id="showOverlay" checked> Show fixtures on preview</label>
+          <p class="hint">Click a clip to send it live. Keys <kbd>1</kbd>–<kbd>9</kbd> trigger clips, <kbd>B</kbd> blackout, <kbd>Esc</kbd> fade to black.</p>
+        </div>
+      </div>
+
+      <div class="deck-toolbar">
+        <h3>Clips</h3>
+        <button id="btnAddMedia">＋ Video / Image</button>
+        <button id="btnAddCamera">＋ Live Input</button>
+        <button id="btnAddGenerator">＋ Color Effect</button>
+        <span class="hint">Tip: drag video files from your computer onto the clips area.</span>
+      </div>
+      <div class="deck" id="deck"></div>
+    </section>
+
+    <!-- ================= MAP ================= -->
+    <section id="tab-map" class="tab">
+      <div class="map-layout">
+        <div class="map-main">
+          <div class="map-canvas-wrap"><canvas id="mapCanvas"></canvas></div>
+          <p class="hint">Drag fixtures to place them on the video. Drag the round handles to stretch or resize. The colour each pixel shows here is exactly what is sent to the light.</p>
+        </div>
+        <aside class="map-side">
+          <div class="panel">
+            <h3>Add Fixtures</h3>
+            <div class="grid2">
+              <button id="addBar">＋ Pixel Bar / Strip</button>
+              <button id="addBarRow">＋ Row of Pixel Bars</button>
+              <button id="addLight">＋ Light (Par / Wash)</button>
+              <button id="addMatrix">＋ Pixel Matrix / LED Wall</button>
+            </div>
+          </div>
+          <div class="panel">
+            <h3>Fixtures</h3>
+            <div id="fixtureList" class="fixture-list"></div>
+          </div>
+          <div class="panel" id="fixtureEditor"></div>
+          <div class="panel">
+            <h3>Universes in use</h3>
+            <div id="universeSummary" class="hint"></div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- ================= SETTINGS ================= -->
+    <section id="tab-settings" class="tab">
+      <div class="settings">
+        <div class="panel">
+          <h3>sACN Output</h3>
+          <label>Send mode
+            <select id="sacnMode">
+              <option value="multicast">Multicast (recommended – works with most controllers)</option>
+              <option value="unicast">Unicast (send directly to one IP address)</option>
+            </select></label>
+          <label id="unicastRow">Controller IP address
+            <input id="sacnUnicast" placeholder="e.g. 192.168.1.50"></label>
+          <label>Network adapter
+            <select id="sacnInterface"></select></label>
+          <label>Source name <input id="sacnSource"></label>
+          <label>Priority (0–200, default 100) <input id="sacnPriority" type="number" min="0" max="200"></label>
+          <label>Frame rate
+            <select id="fps">
+              <option value="30">30 fps</option>
+              <option value="40">40 fps (recommended)</option>
+              <option value="44">44 fps (DMX max)</option>
+            </select></label>
+          <p class="hint">Pick the network adapter that is plugged into your lighting network. Individual fixtures can also send to their own controller IP (see the fixture's settings).</p>
+        </div>
+        <div class="panel">
+          <h3>Video</h3>
+          <label>Output resolution
+            <select id="resolution">
+              <option value="960x540">960 × 540 (light, fast)</option>
+              <option value="1280x720">1280 × 720 (HD)</option>
+              <option value="1920x1080">1920 × 1080 (Full HD – for LED walls / projectors)</option>
+            </select></label>
+          <p class="hint">The Output Window shows the full picture. Drag it onto the screen connected to your LED wall processor or projector and double-click it to go full screen.</p>
+        </div>
+        <div class="panel">
+          <h3>Show File</h3>
+          <p class="hint">Your show saves automatically. Use these to back it up or move it to another computer.</p>
+          <div class="row">
+            <button id="btnExport">⬇ Export Show</button>
+            <label class="button">⬆ Import Show<input type="file" id="importFile" accept=".json" hidden></label>
+            <button id="btnNewShow" class="danger">New Show</button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="dialog"><form method="dialog" class="dialog-inner"><h2 id="dialogTitle"></h2><div id="dialogBody"></div><div class="dialog-buttons" id="dialogButtons"></div></form></dialog>
+  <div id="toast"></div>
+  <input type="file" id="uploadInput" accept="video/*,image/*" multiple hidden>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
