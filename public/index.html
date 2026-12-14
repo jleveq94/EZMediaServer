@@ -18,6 +18,7 @@
       <button data-tab="settings">⚙ Settings</button>
     </nav>
     <div class="top-right">
+      <button id="updateBadge" class="update-badge" style="display:none" title="A newer version is available">⬆ Update available</button>
       <span id="inputStatus" class="in-badge" style="display:none"></span>
       <div class="status" title="sACN output status"><span id="statusDot" class="dot"></span><span id="statusText">Connecting…</span></div>
       <button id="btnOutput" title="Open a window you can drag to a projector or LED wall processor">🖥 Output Window</button>
@@ -176,6 +177,14 @@
             <button id="btnShowFolder">📂 Show Folder</button>
           </div>
           <p class="hint" id="folderInfo"></p>
+        </div>
+        <div class="panel">
+          <h3>Updates</h3>
+          <p>You have version <b id="appVersion">…</b></p>
+          <div class="row">
+            <button id="btnCheckUpdates">⟳ Check for Updates</button>
+          </div>
+          <p class="hint" id="updateInfo">Checks GitHub for a newer release. Your show and media are kept when you update.</p>
         </div>
       </div>
     </section>

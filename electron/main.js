@@ -69,12 +69,21 @@ function outputWindowOptions(displayId) {
 function buildMenu() {
   const isMac = process.platform === 'darwin';
   const template = [
-    ...(isMac ? [{ role: 'appMenu' }] : []),
+    ...(isMac ? [{
+      label: app.name,
+      submenu: [
+        { role: 'about' },
+        { label: 'Check for Updates…', click: () => mainWindow && mainWindow.webContents.send('ez:checkForUpdates') },
+        { type: 'separator' }, { role: 'services' }, { type: 'separator' },
+        { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' },
+      ],
+    }] : []),
     {
       label: 'File',
       submenu: [
         { label: 'Open Media Folder', click: () => shell.openPath(srv.mediaDir) },
         { label: 'Open Show Folder', click: () => shell.openPath(srv.dataDir) },
+        ...(isMac ? [] : [{ label: 'Check for Updates…', click: () => mainWindow && mainWindow.webContents.send('ez:checkForUpdates') }]),
         { type: 'separator' },
         isMac ? { role: 'close' } : { role: 'quit' },
       ],

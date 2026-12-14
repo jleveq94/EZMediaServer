@@ -18,6 +18,16 @@ async function test(name, fn) {
 (async () => {
   const M = await import(pathToFileURL(path.join(__dirname, '../public/js/mapper.js')).href);
 
+  console.log('Updates');
+  await test('compares version numbers', () => {
+    const { compareVersions } = require('../server.js');
+    assert(compareVersions('1.0.1', '1.0.0') > 0);
+    assert(compareVersions('1.10.0', '1.9.3') > 0);
+    assert(compareVersions('2.0', '1.99.99') > 0);
+    assert.strictEqual(compareVersions('1.0.0', '1.0'), 0);
+    assert(compareVersions('1.0.0', '1.0.1') < 0);
+  });
+
   console.log('Mapper');
   await test('parses channel layouts', () => {
     assert.deepStrictEqual(M.parseChannels('GRB'), ['G', 'R', 'B']);

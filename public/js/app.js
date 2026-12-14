@@ -770,7 +770,7 @@ async function addFixturesWizard(kind) {
     profile: profiles[0], count: kind === 'screen' || kind === 'matrix' ? 1 : (kind === 'bar' ? 8 : 4),
     name: DEFAULT_NAMES[kind], position: kind === 'light' ? 'truss' : 'backwall', orient: 'vertical',
     pixels: profiles[0]?.pixels || 30, cols: profiles[0]?.cols || 32, rows: profiles[0]?.rows || 16,
-    newUniverse: kind !== 'light', ...nextFreeAddress(3),
+    patchMode: kind === 'light' ? 'fill' : 'own', ...nextFreeAddress(3),
   };
   const summary = h('div', { class: 'patch-preview' });
   const build = () => buildWizardFixtures(kind, v);
@@ -783,8 +783,12 @@ async function addFixturesWizard(kind) {
       return h('tr', { class: p.conflict ? 'error' : '' }, h('td', {}, f.name), h('td', {}, `Universe ${p.first.u}`), h('td', {}, `Address ${p.first.a}`),
         h('td', { class: 'hint' }, p.last.u !== p.first.u ? `to U${p.last.u}.${p.last.a}` : `to ${p.last.a}`), h('td', {}, p.conflict ? '⚠ overlaps' : ''));
     });
+    const fits = fixturesPerUniverse(fx[0]);
+    const per = v.patchMode === 'fill'
+      ? (fits >= 1 ? `${fits} fit in each universe, so none crosses into the next one.` : 'Each one is bigger than a universe, so each starts on a new universe.')
+      : 'Each one starts on its own universe at address 1.';
     summary.replaceChildren(
-      h('div', { class: 'hint' }, 'Set each fixture (or your pixel controller) to these addresses:'),
+      h('div', { class: 'hint' }, per + ' Set each fixture (or your pixel controller) to these addresses:'),
       h('table', { class: 'patch-table' }, h('tbody', {}, rows)));
   };
   const inp = (label, key, attrs = {}) => h('label', {}, label, h('input', {
@@ -825,9 +829,7 @@ async function addFixturesWizard(kind) {
       Object.entries(POSITIONS).map(([k, p]) => h('option', { value: k, selected: k === v.position }, p.label)))) : null,
     kind !== 'screen' ? inp('First universe', 'u', { min: 1, max: 63999 }) : null,
     kind !== 'screen' ? inp('First address', 'a', { min: 1, max: 512 }) : null,
-    kind !== 'screen' && kind !== 'matrix' ? h('label', { class: 'check full' }, h('input', {
-      type: 'checkbox', checked: v.newUniverse, onchange: (e) => { v.newUniverse = e.target.checked; refreshSummary(); },
-    }), kind === 'bar' ? 'Start each bar on a new universe (usual for pixel controllers)' : 'Start each light on a new universe') : null,
+    kind !== 'screen' ? patchModeChooser(kind, v, refreshSummary) : null,
     h('div', { class: 'full' }, summary),
     h('p', { class: 'hint full' }, 'You can drag them into exact place on the Fixtures & Mapping view afterwards.'));
   refreshSummary();
@@ -843,6 +845,34 @@ function commitWizard(fx) {
   toast(`Added ${fx.length} fixture${fx.length > 1 ? 's' : ''}`);
 }
 
+function patchModeChooser(kind, v, onChange) {
+  const what = kind === 'bar' ? 'bar' : kind === 'matrix' ? 'matrix' : 'light';
+  const opts = [
+    { mode: 'own', label: `Each ${what} on its own universe`, sub: 'Every fixture starts at address 1 of a new universe. Usual for pixel controllers.' },
+    { mode: 'fill', label: 'Fill each universe', sub: `Fit as many ${what}s into a universe as possible, without any of them crossing into the next universe.` },
+  ];
+  const wrap = h('div', { class: 'choices' });
+  const draw = () => wrap.replaceChildren(...opts.map((o) => h('button', {
+    type: 'button', class: v.patchMode === o.mode ? 'active' : '',
+    onclick: () => { v.patchMode = o.mode; draw(); onChange(); },
+  }, h('b', {}, o.label), h('small', {}, o.sub))));
+  draw();
+  return h('div', { class: 'patch-mode full' }, h('span', {}, 'How to patch them'), wrap);
+}
+/** Channels one fixture needs, or Infinity if it can't fit in a single universe. */
+function fixtureFootprint(def) {
+  const f = { id: 'tmp', universe: 1, address: 1, ...def };
+  if (f.type === 'bar') f.pixels = Math.max(1, f.pixels | 0);
+  if (f.type === 'matrix') { f.cols = Math.max(1, f.cols | 0); f.rows = Math.max(1, f.rows | 0); }
+  const p = computePatch([f]).patch.get('tmp');
+  return p && p.last.u === p.first.u ? p.last.a : Infinity;
+}
+function fixturesPerUniverse(f) {
+  if (!f) return 0;
+  const size = fixtureFootprint({ type: f.type, channels: f.channels, pixels: f.pixels, cols: f.cols, rows: f.rows });
+  return size === Infinity ? 0 : Math.floor(512 / size);
+}
+
 function buildWizardFixtures(kind, v) {
   const n = Math.max(1, Math.min(128, v.count | 0));
   const pos = POSITIONS[v.position] || POSITIONS.backwall;
@@ -855,6 +885,11 @@ function buildWizardFixtures(kind, v) {
     const t = 0.08 + 0.84 * ((i + 0.5) / n);
     const side = v.position === 'sides' ? (i % 2 ? 0.96 : 0.04) : null;
     const sideT = 0.15 + 0.7 * ((Math.floor(i / 2) + 0.5) / Math.ceil(n / 2));
+    if (kind !== 'screen' && v.patchMode === 'fill' && a > 1) {
+      // keep the whole fixture inside this universe; if it won't fit, start the next universe
+      const size = fixtureFootprint({ type: kind, channels, pixels: v.pixels, cols: v.cols, rows: v.rows });
+      if (a + size - 1 > 512) { u++; a = 1; }
+    }
     const f = {
       id: uid(), type: kind, name: nameFor(v.name, taken), channels, profile: v.profile?.id,
       universe: u, address: a, brightness: 100, gamma: kind === 'bar' || kind === 'matrix' ? 2.2 : 1, ip: '', z: pos.z,
@@ -887,7 +922,7 @@ function buildWizardFixtures(kind, v) {
     if (kind !== 'screen') {
       const p = computePatch([f]).patch.get(f.id);
       const chans = p.channelsPerCell;
-      if (v.newUniverse || kind === 'matrix') { u = p.last.u + 1; a = 1; }
+      if (v.patchMode !== 'fill') { u = p.last.u + 1; a = 1; }
       else { u = p.last.u; a = p.last.a + 1; if (a + chans - 1 > 512) { u++; a = 1; } }
     }
   }
@@ -1212,6 +1247,54 @@ async function loadDisplays() {
   const folders = await window.ezNative.getFolders();
   $('#folderInfo').textContent = `Media: ${folders.media}`;
 }
+// ---------- Updates ----------
+async function fetchUpdate(force) {
+  const r = await fetch('/api/update' + (force ? '?force=1' : ''));
+  return r.json();
+}
+function showUpdateBadge(info) {
+  const b = $('#updateBadge');
+  b.style.display = info?.newer ? '' : 'none';
+  if (info?.newer) b.title = `Version ${info.latest} is available (you have ${info.current})`;
+}
+async function checkForUpdates() {
+  const out = $('#updateInfo');
+  const btn = $('#btnCheckUpdates');
+  btn.disabled = true; out.textContent = 'Checking…';
+  let info;
+  try { info = await fetchUpdate(true); } catch (e) { info = { error: 'Could not reach the server' }; }
+  btn.disabled = false;
+  if (info.current) $('#appVersion').textContent = info.current;
+  showUpdateBadge(info);
+  if (info.error) {
+    out.textContent = `Couldn't check for updates: ${info.error}. Check the internet connection and try again.`;
+    toast('Could not check for updates', 4000);
+    return;
+  }
+  if (!info.newer) {
+    out.textContent = `You're up to date (version ${info.current}).`;
+    await openDialog('Check for Updates', h('p', {}, `You're up to date. Version ${info.current} is the newest release.`), [{ label: 'OK', value: true, class: 'primary' }]);
+    return;
+  }
+  out.textContent = `Version ${info.latest} is available (you have ${info.current}).`;
+  const body = h('div', {},
+    h('p', {}, h('b', {}, `Version ${info.latest} is available.`), ` You have ${info.current}.`),
+    h('p', { class: 'hint' }, 'Download the .dmg, quit EZ Media Server, then drag the new app into Applications and choose Replace. Your show, fixtures and media are kept.'),
+    info.notes ? h('div', { class: 'release-notes' }, info.notes) : null);
+  const go = await openDialog('Update Available', body, [{ label: 'Later', value: false }, { label: '⬇ Download Update', value: true, class: 'primary' }]);
+  if (go) window.open(info.download, '_blank');
+}
+$('#btnCheckUpdates').onclick = () => checkForUpdates();
+$('#updateBadge').onclick = () => { setTab('settings'); checkForUpdates(); };
+window.ezNative?.onCheckForUpdates?.(() => { setTab('settings'); checkForUpdates(); });
+async function quietUpdateCheck() {
+  try {
+    const info = await fetchUpdate(false);
+    if (info.current) $('#appVersion').textContent = info.current;
+    showUpdateBadge(info);
+  } catch (e) { /* offline is fine */ }
+}
+
 $('#btnMediaFolder').onclick = () => window.ezNative?.openFolder('media');
 $('#btnShowFolder').onclick = () => window.ezNative?.openFolder('show');
 async function loadInterfaces() {
@@ -1387,6 +1470,7 @@ function loadShow(data) {
   if (!data) save();
   connect();
   requestAnimationFrame(drawFrame);
+  setTimeout(quietUpdateCheck, 4000); // shows a small badge if a newer version is out
   window.addEventListener('beforeunload', (e) => {
     // Closing this page stops the light output – make sure that's intended.
     if (show.fixtures.length) { e.preventDefault(); e.returnValue = ''; }

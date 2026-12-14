@@ -9,6 +9,20 @@ const { exec } = require('child_process');
 const { SacnSender, SacnReceiver } = require('./lib/sacn');
 const { handleUpgrade } = require('./lib/websocket');
 
+const APP_VERSION = require('./package.json').version;
+const UPDATE_REPO = 'jleveq94/EZMediaServer';
+
+/** Compares "1.2.10" style versions: >0 when a is newer than b. */
+function compareVersions(a, b) {
+  const pa = String(a).split(/[.-]/).map((x) => parseInt(x, 10) || 0);
+  const pb = String(b).split(/[.-]/).map((x) => parseInt(x, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] || 0) - (pb[i] || 0);
+    if (d) return d;
+  }
+  return 0;
+}
+
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
 const MIME = {
@@ -30,6 +44,28 @@ function startServer(opts = {}) {
   const sacn = new SacnSender();
   const sacnIn = new SacnReceiver(sacn.cid); // ignores our own output
   let closing = false;
+  let updateCache = null; // { at, data }
+
+  // Asks GitHub for the newest published release and compares it with this version.
+  async function checkForUpdate(force) {
+    if (!force && updateCache && Date.now() - updateCache.at < 10 * 60 * 1000) return updateCache.data;
+    const current = APP_VERSION;
+    const r = await fetch(`https://api.github.com/repos/${UPDATE_REPO}/releases/latest`, {
+      headers: { 'User-Agent': 'EZMediaServer-update-check', Accept: 'application/vnd.github+json' },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!r.ok) throw new Error(r.status === 404 ? 'No releases published yet' : `GitHub answered ${r.status}`);
+    const rel = await r.json();
+    const latest = String(rel.tag_name || '').replace(/^v/, '');
+    const dmg = (rel.assets || []).find((a) => /\.dmg$/i.test(a.name));
+    const data = {
+      current, latest, newer: compareVersions(latest, current) > 0,
+      page: rel.html_url, download: dmg ? dmg.browser_download_url : rel.html_url,
+      notes: String(rel.body || '').slice(0, 4000), published: rel.published_at,
+    };
+    updateCache = { at: Date.now(), data };
+    return data;
+  }
 
   // ---------- helpers ----------
   function sendJson(res, code, obj) {
@@ -113,6 +149,10 @@ function startServer(opts = {}) {
         fs.writeFileSync(tmp, body);
         fs.renameSync(tmp, SHOW_FILE);
         return sendJson(res, 200, { ok: true });
+      }
+      if (p === '/api/update' && req.method === 'GET') {
+        try { return sendJson(res, 200, await checkForUpdate(url.searchParams.has('force'))); }
+        catch (e) { return sendJson(res, 200, { current: APP_VERSION, error: e.message || String(e) }); }
       }
       if (p === '/api/media' && req.method === 'GET') return sendJson(res, 200, listMedia());
       if (p === '/api/upload' && req.method === 'POST') {
@@ -227,7 +267,7 @@ function startServer(opts = {}) {
   });
 }
 
-module.exports = { startServer };
+module.exports = { startServer, compareVersions, APP_VERSION };
 
 if (require.main === module) {
   startServer().then(({ port }) => {

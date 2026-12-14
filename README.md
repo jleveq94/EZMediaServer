@@ -25,6 +25,11 @@ It also feeds your **LED wall / projector** through a full-screen output, and sh
    (Alternatively run `xattr -cr "/Applications/EZ Media Server.app"` in Terminal.)
 4. Allow **camera** access when asked (needed for capture cards), and allow **local network** access (needed for sACN).
 
+**Updates:** the app checks for a newer release when it starts and shows **⬆ Update available** in the top bar if there is
+one. You can also check any time with **Settings → Updates → Check for Updates** (or the *EZ Media Server* menu).
+To update, download the new .dmg, quit the app, and drag the new one into Applications (choose *Replace*). Your show,
+fixtures and media are kept.
+
 ### Option B – build it on the Mac yourself
 ```bash
 git clone https://github.com/jleveq94/EZMediaServer.git
@@ -107,8 +112,12 @@ You don't need to know how Resolume patches lights. Click **＋ Add Fixtures** a
    list from the fixture's manual (Red, Green, Blue, White, Amber, UV, Dimmer, Strobe = Off, Fixed value …).
    Custom profiles are saved in your **Fixture Library** for next time.
 3. **How many, and where:** back wall, overhead truss, floor or down the sides. They're spread out evenly for you.
-4. **Addresses:** enter the first universe/address. The wizard shows a **patch list** (Fixture → Universe → Address) to
-   set on your lights or pixel controller.
+4. **Addresses:** enter the first universe/address, then choose how to patch them:
+   - **Each on its own universe:** every fixture starts at address 1 of a new universe (usual for pixel controllers).
+   - **Fill each universe:** fits as many fixtures into a universe as possible, without any fixture crossing into the
+     next universe. For example, 60-pixel RGB bars (180 channels each) go 2 per universe, and 7-channel pars go 73 per universe.
+
+   The wizard shows a **patch list** (Fixture → Universe → Address) to set on your lights or pixel controller.
 
 Then **drag fixtures on the picture** to line them up with where they really are on stage. The colours you see on each
 pixel are exactly what's being sent.

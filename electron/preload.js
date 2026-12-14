@@ -7,4 +7,5 @@ contextBridge.exposeInMainWorld('ezNative', {
   getDisplays: () => ipcRenderer.invoke('ez:displays'),
   getFolders: () => ipcRenderer.invoke('ez:folders'),
   openFolder: (which) => ipcRenderer.invoke('ez:openFolder', which),
+  onCheckForUpdates: (cb) => ipcRenderer.on('ez:checkForUpdates', () => cb()),
 });
