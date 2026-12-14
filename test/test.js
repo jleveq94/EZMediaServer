@@ -188,6 +188,31 @@ async function test(name, fn) {
     } finally { console1.close(); mine.close(); rx.close(); }
   });
 
+  await test('quitting while the page is still sending light data does not crash', async () => {
+    const { startServer } = require('../server');
+    const errors = [];
+    const onErr = (e) => errors.push(e);
+    process.on('uncaughtException', onErr);
+    const srv = await startServer({ port: 0, dataDir: require('os').tmpdir() + '/ez-test-data', mediaDir: require('os').tmpdir() + '/ez-test-media' });
+    try {
+      const sock = await wsConnect(srv.port);
+      sock.on('error', () => {});
+      const frame = Buffer.alloc(4 + 512); frame.writeUInt16BE(1, 0); frame.writeUInt16BE(512, 2);
+      await new Promise((r) => setTimeout(r, 100)); // let the UDP socket bind
+      let n = 0;
+      const timer = setInterval(() => { if (!sock.destroyed) sock.write(wsFrame(2, frame)); n++; }, 2);
+      await new Promise((r) => setTimeout(r, 100));
+      srv.close();                                   // quit mid-stream
+      srv.sacn.send(1, Buffer.alloc(512));           // a late frame straight to the sender
+      srv.sacn._open();                              // and a late reconnect attempt
+      await new Promise((r) => setTimeout(r, 200));
+      clearInterval(timer);
+      sock.destroy();
+      assert.ok(n > 10, 'frames were streaming');
+      assert.deepStrictEqual(errors.map(String), []);
+    } finally { process.off('uncaughtException', onErr); srv.close(); }
+  });
+
   console.log(`\n${passed} passed${process.exitCode ? ', some FAILED' : ''}`);
 })();
 

@@ -29,6 +29,7 @@ function startServer(opts = {}) {
   for (const d of [MEDIA_DIR, DATA_DIR]) fs.mkdirSync(d, { recursive: true });
   const sacn = new SacnSender();
   const sacnIn = new SacnReceiver(sacn.cid); // ignores our own output
+  let closing = false;
 
   // ---------- helpers ----------
   function sendJson(res, code, obj) {
@@ -162,6 +163,7 @@ function startServer(opts = {}) {
       clients.add(ws);
       ws.on('close', () => clients.delete(ws));
       ws.on('message', (msg, isBinary) => {
+        if (closing) return; // shutting down: ignore late frames from the page
         if (isBinary) {
           const seen = [];
           let off = 0;
@@ -210,7 +212,16 @@ function startServer(opts = {}) {
       const port = server.address().port;
       resolve({
         port, server, sacn, mediaDir: MEDIA_DIR, dataDir: DATA_DIR,
-        close: () => { clearInterval(statusTimer); sacn.close(); sacnIn.close(); server.close(); },
+        close: () => {
+          if (closing) return;
+          closing = true;
+          clearInterval(statusTimer);
+          clearTimeout(inTimer);
+          for (const c of clients) c.close();
+          clients.clear();
+          sacn.close(); sacnIn.close();
+          server.close();
+        },
       });
     });
   });

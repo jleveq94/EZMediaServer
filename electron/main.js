@@ -11,6 +11,21 @@ app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 app.commandLine.appendSwitch('force_high_performance_gpu');
 
+// During a service an unexpected error must never pop up a dialog over the show:
+// write it to a log file in the show folder instead and keep running.
+const fs = require('fs');
+function logError(kind, err) {
+  const line = `[${new Date().toISOString()}] ${kind}: ${err && err.stack || err}\n`;
+  console.error(line);
+  try {
+    const dir = path.join(app.getPath('documents'), 'EZ Media Server');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.appendFileSync(path.join(dir, 'error-log.txt'), line);
+  } catch (e) { /* nothing more we can do */ }
+}
+process.on('uncaughtException', (err) => logError('Uncaught exception', err));
+process.on('unhandledRejection', (err) => logError('Unhandled rejection', err));
+
 let mainWindow = null;
 let outputWindow = null;
 let srv = null;
@@ -166,5 +181,5 @@ app.whenReady().then(() => {
   });
 });
 
-app.on('window-all-closed', () => app.quit());
+app.on('window-all-closed', () => { if (srv) srv.close(); app.quit(); });
 app.on('will-quit', () => { if (srv) srv.close(); });

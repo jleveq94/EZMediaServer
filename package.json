@@ -57,7 +57,8 @@
         "NSMicrophoneUsageDescription": "EZ Media Server may access audio from capture cards.",
         "NSLocalNetworkUsageDescription": "EZ Media Server sends sACN lighting data to fixtures on your local network.",
         "LSMinimumSystemVersion": "12.0"
-      }
+      },
+      "artifactName": "EZ-Media-Server-mac-${arch}.${ext}"
     },
     "dmg": {
       "title": "EZ Media Server"

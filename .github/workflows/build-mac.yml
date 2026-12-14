@@ -1,5 +1,10 @@
 name: Build Mac app
 
+# Every push builds and launch-tests the app (download it from the run's Artifacts).
+# Pushing a version tag such as v1.0.1 also publishes a GitHub Release, which becomes the
+# permanent download link:
+#   https://github.com/jleveq94/EZMediaServer/releases/latest/download/EZ-Media-Server-mac-arm64.dmg
+
 on:
   push:
     branches: ['**']
@@ -25,6 +30,10 @@ jobs:
       - name: Tests
         run: npm test
 
+      - name: Use the tag as the app version (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: npm version "${GITHUB_REF_NAME#v}" --no-git-tag-version --allow-same-version
+
       - name: Build EZ Media Server.app (Apple Silicon)
         run: npm run dist:mac
 
@@ -41,10 +50,21 @@ jobs:
         run: EZ_SMOKE_TEST=1 "dist/mac-arm64/EZ Media Server.app/Contents/MacOS/EZ Media Server"
         timeout-minutes: 3
 
-      - name: Attach to GitHub release (tags only)
+      - name: Publish GitHub Release (tags only)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          name: EZ Media Server ${{ github.ref_name }}
+          make_latest: true
           files: |
-            dist/*.dmg
-            dist/*.zip
+            dist/EZ-Media-Server-mac-arm64.dmg
+            dist/EZ-Media-Server-mac-arm64.zip
+          body: |
+            ## Install on an Apple Silicon Mac
+            1. Download **EZ-Media-Server-mac-arm64.dmg**, open it and drag **EZ Media Server** into Applications.
+            2. First launch: macOS blocks apps without a paid Apple developer signature. Open the app once, then go to
+               **System Settings → Privacy & Security** and click **Open Anyway**.
+            3. Allow **Local Network** access (needed to send sACN) and **Camera** access (for capture cards).
+
+            Your show and media live in `~/Documents/EZ Media Server` and are kept when you update.
+            To update, download the new .dmg and replace the app in Applications.

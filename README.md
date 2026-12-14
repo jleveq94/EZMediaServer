@@ -16,9 +16,9 @@ It also feeds your **LED wall / projector** through a full-screen output, and sh
 
 ## Install on your Mac
 
-### Option A – download the built app (easiest)
-1. On GitHub, open the **Actions** tab, then the latest **Build Mac app** run, and download **EZ-Media-Server-mac-arm64** under *Artifacts*.
-   (Or download it from a GitHub *Release*, if one has been made.)
+### Option A – download the app (easiest)
+1. Download the latest version: **[EZ-Media-Server-mac-arm64.dmg](https://github.com/jleveq94/EZMediaServer/releases/latest/download/EZ-Media-Server-mac-arm64.dmg)**.
+   This link always points to the newest release (all releases: <https://github.com/jleveq94/EZMediaServer/releases>).
 2. Open the `.dmg` and drag **EZ Media Server** into **Applications**.
 3. First launch: the app isn't signed with a paid Apple developer certificate, so macOS will block it the first time.
    Open it once, then go to **System Settings → Privacy & Security**, scroll down and click **Open Anyway**.
@@ -198,7 +198,18 @@ Add a **Video Screen** fixture to see the wall in the Stage View.
 | `public/js/app.js` | User interface |
 
 Development: `npm install`, `npm run app` (desktop app), `npm start` (browser), `npm test`, `npm run dist:mac` (build `.dmg`).
-The GitHub Actions workflow in `.github/workflows/build-mac.yml` builds, tests and launch-checks the Mac app on every push.
+The GitHub Actions workflow in `.github/workflows/build-mac.yml` builds, tests and launch-checks the Mac app on every push
+(the .dmg is under the run's *Artifacts*).
+
+**Making a release:** bump nothing by hand, just push a version tag:
+```bash
+git tag v1.0.1
+```
+```bash
+git push origin v1.0.1
+```
+The workflow builds the app with that version, launch-tests it, and publishes a GitHub Release. The download link above
+then points to it. If something goes wrong during a service, details are written to `~/Documents/EZ Media Server/error-log.txt`.
 
 Third-party: [three.js](https://threejs.org) (MIT) is bundled in `public/vendor/three`.
 
