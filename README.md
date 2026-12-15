@@ -91,12 +91,32 @@ when you connect. Settings shows a live monitor of every control channel and wha
 
 | Setting | What to choose |
 |---|---|
-| **Send mode** | **Multicast** works with nearly every sACN pixel controller. Use **Unicast** (with the controller's IP) if multicast doesn't get through. |
+| **Send mode** (sACN) | **Multicast** works with nearly every sACN pixel controller. Use **Unicast** (with the controller's IP) if multicast doesn't get through. |
 | **Network adapter** | The Ethernet port plugged into the lighting network. |
 | **Frame rate** | 40 fps is a good default. |
 | **Priority** | 100 is standard. Only change it if you deliberately want EZ Media Server to override another sACN source on the same universe. |
 
 The Mac's IP address must be on the same subnet as your pixel controller (for example both `192.168.1.x`).
+
+### sACN and Art-Net at the same time
+
+Every fixture has a **Send with** setting: **sACN** (the default), **Art-Net**, or **sACN + Art-Net**. Set it when you
+add fixtures or in the fixture's settings. Each universe goes out on the protocol(s) of the fixtures patched into it, so
+your sACN rig (e.g. Netron nodes) and Art-Net-only gear (e.g. the PixelStix processor) run side by side.
+
+- **Controller IP:** give an Art-Net fixture its node's or processor's IP to send straight to it (most reliable).
+  Without one, Art-Net is broadcast on the lighting network (Settings → Art-Net Output shows the address).
+- **Universe numbering:** Art-Net counts universes from 0. By default universe 1 in EZ Media Server goes out as Art-Net 0
+  (`0:0:0`), the same as LightKey and most consoles. Settings → Art-Net Output lists exactly what each universe goes out as.
+- Art-Net uses the same network adapter as sACN.
+
+**Example: ProChurchLights PixelStix (480CH D mode)**
+1. Add Fixtures → **Pixel Bar**, *Pixels per bar* **40**, *First universe* e.g. **11**, address **1**, **Fill each universe**,
+   *Send with* **Art-Net**, *Controller IP* = the processor's IP. That patches 4 sticks per universe at 1, 121, 241, 361.
+2. On the processor: **DMX CH MODE** 4x480CH D, **DMX ADDRESS** 1, **LENGTH** 4M, and in **NETWORK SETUP** set its IP and
+   **UNIVERSE** to the first universe minus 1 (here **010**). Output ports 1–4 then play universes 11–14.
+3. Wire each output in order: output 1 = the first 4 sticks in the patch, output 2 = the next 4, and so on.
+(480CH S mode: *Pixels per bar* 80; 2 sticks per universe.)
 
 ## 2. Add fixtures (Fixtures & Mapping → ＋ Add Fixtures)
 

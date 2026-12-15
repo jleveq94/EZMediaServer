@@ -211,6 +211,28 @@ async function test(name, fn) {
     assert.strictEqual(p[637], 99);
   });
 
+  await test('builds a valid Art-Net ArtDmx packet (universe 1 = Art-Net 0)', () => {
+    const { ArtNetSender, portAddress, describePortAddress } = require('../lib/artnet');
+    const a = new ArtNetSender();
+    const data = Buffer.alloc(512); data[0] = 7; data[511] = 9;
+    const p = a.buildPacket(1, data);
+    a.configure({ offset: 1 });
+    const q = a.buildPacket(100, data); // universe 100 -> port address 99 = 0:6:3
+    a.close();
+    assert.strictEqual(p.toString('ascii', 0, 8), 'Art-Net\0');
+    assert.strictEqual(p.readUInt16LE(8), 0x5000);
+    assert.strictEqual(p.readUInt16BE(10), 14);
+    assert.strictEqual(p[12], 1);                   // sequence starts at 1
+    assert.strictEqual(p[14], 0); assert.strictEqual(p[15], 0);
+    assert.strictEqual(p.readUInt16BE(16), 512);
+    assert.strictEqual(p.length, 18 + 512);
+    assert.strictEqual(p[18], 7); assert.strictEqual(p[18 + 511], 9);
+    assert.strictEqual(q[14], 0x63); assert.strictEqual(q[15], 0);
+    assert.strictEqual(describePortAddress(portAddress(100)), '0:6:3');
+    assert.strictEqual(portAddress(1, 0), 1);
+    assert.strictEqual(describePortAddress(portAddress(300)), '1:2:11');
+  });
+
   console.log('End to end');
   await test('WebSocket frames come out as sACN unicast packets', async () => {
     const port = 18080 + Math.floor(Math.random() * 1000);
@@ -258,6 +280,35 @@ async function test(name, fn) {
       assert.strictEqual(cur.name, 'LightKey test');
       assert.ok(rx.status().receiving);
     } finally { console1.close(); mine.close(); rx.close(); }
+  });
+
+  await test('each universe goes out on its own protocol: sACN and Art-Net at the same time', async () => {
+    const { startServer } = require('../server');
+    const os = require('os');
+    const srv = await startServer({ port: 0, dataDir: os.tmpdir() + '/ez-test-artnet', mediaDir: os.tmpdir() + '/ez-test-artnet/media' });
+    const sacnRx = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+    const artRx = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+    try {
+      await new Promise((r) => sacnRx.bind(5568, '127.0.0.1', r));
+      await new Promise((r) => artRx.bind(6454, '127.0.0.1', r));
+      const sacnGot = [], artGot = [];
+      sacnRx.on('message', (m) => sacnGot.push(m.readUInt16BE(113)));
+      artRx.on('message', (m) => { if (m.toString('ascii', 0, 7) === 'Art-Net') artGot.push(m[14] | (m[15] << 8)); });
+      const sock = await wsConnect(srv.port);
+      sock.write(wsFrame(1, Buffer.from(JSON.stringify({
+        type: 'config', sacn: { mode: 'unicast', unicastIp: '127.0.0.1' },
+        routes: { 1: { sacn: true, artnet: false }, 11: { sacn: false, artnet: true }, 12: { sacn: true, artnet: true } },
+        artnet: { offset: 1, destinations: { 11: '127.0.0.1', 12: '127.0.0.1' } },
+      }))));
+      await new Promise((r) => setTimeout(r, 100));
+      const frame = Buffer.alloc(3 * (4 + 512));
+      [1, 11, 12].forEach((u, i) => { frame.writeUInt16BE(u, i * 516); frame.writeUInt16BE(512, i * 516 + 2); frame[i * 516 + 4] = 50 + u; });
+      sock.write(wsFrame(2, frame));
+      await new Promise((r) => setTimeout(r, 400));
+      sock.destroy();
+      assert.deepStrictEqual([...new Set(sacnGot)].sort((a, b) => a - b), [1, 12], 'sACN carries universes 1 and 12 only');
+      assert.deepStrictEqual([...new Set(artGot)].sort((a, b) => a - b), [10, 11], 'Art-Net carries universes 11 and 12 (as Art-Net 10 and 11)');
+    } finally { sacnRx.close(); artRx.close(); srv.close(); }
   });
 
   await test('quitting while the page is still sending light data does not crash', async () => {

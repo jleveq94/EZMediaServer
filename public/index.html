@@ -156,6 +156,18 @@
             </select></label>
           <p class="hint">Pick the network adapter that is plugged into your lighting network. Individual fixtures can also send to their own controller IP (see the fixture's settings).</p>
         </div>
+        <div class="panel">
+          <h3>Art-Net Output</h3>
+          <p class="hint">Fixtures set to <b>Send with: Art-Net</b> (in their settings, or when adding them) go out as Art-Net at the same time as everything else goes out as sACN. Art-Net uses the same network adapter as sACN.</p>
+          <label>Universe numbering
+            <select id="artnetOffset">
+              <option value="1">Universe 1 here = Art-Net 0 (standard – matches LightKey, consoles and the PixelStix processor)</option>
+              <option value="0">Universe 1 here = Art-Net 1 (same numbers)</option>
+            </select></label>
+          <label>Broadcast address <input id="artnetBroadcast" placeholder="automatic (the lighting network's broadcast address)"></label>
+          <p class="hint">Fixtures with a <b>Controller IP</b> get their Art-Net sent straight to that IP (most reliable). Everything else is broadcast on the lighting network<span id="artnetBroadcastInfo"></span>.</p>
+          <div id="artnetList" class="hint"></div>
+        </div>
         <div class="panel wide-panel">
           <h3>sACN Control Input (LightKey / lighting console)</h3>
           <label class="check"><input type="checkbox" id="ctlEnabled"> Let a lighting console control EZ Media Server over sACN</label>

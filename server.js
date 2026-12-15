@@ -7,6 +7,7 @@ const path = require('path');
 const os = require('os');
 const { exec } = require('child_process');
 const { SacnSender, SacnReceiver } = require('./lib/sacn');
+const { ArtNetSender } = require('./lib/artnet');
 const { handleUpgrade } = require('./lib/websocket');
 
 const APP_VERSION = require('./package.json').version;
@@ -44,6 +45,10 @@ function startServer(opts = {}) {
   for (const d of [MEDIA_DIR, DATA_DIR, PHOTO_DIR]) fs.mkdirSync(d, { recursive: true });
   const sacn = new SacnSender();
   const sacnIn = new SacnReceiver(sacn.cid); // ignores our own output
+  const artnet = new ArtNetSender();
+  // which protocol(s) each universe goes out on: { [universe]: { sacn: bool, artnet: bool } }
+  // (a universe with no entry goes out on sACN, as before Art-Net existed)
+  let routes = {};
   let closing = false;
   let updateCache = null; // { at, data }
 
@@ -177,7 +182,7 @@ function startServer(opts = {}) {
         return sendJson(res, 200, { ok: true });
       }
       if (p === '/api/interfaces') return sendJson(res, 200, listInterfaces());
-      if (p === '/api/status') return sendJson(res, 200, { packetsSent: sacn.packetsSent, universes: [...sacn.lastData.keys()] });
+      if (p === '/api/status') return sendJson(res, 200, { packetsSent: sacn.packetsSent + artnet.packetsSent, universes: [...sacn.lastData.keys()], artnetUniverses: [...artnet.lastData.keys()] });
 
       if (p === '/api/stage-photo' && req.method === 'POST') {
         const name = safeName(url.searchParams.get('name'));
@@ -220,21 +225,26 @@ function startServer(opts = {}) {
       ws.on('message', (msg, isBinary) => {
         if (closing) return; // shutting down: ignore late frames from the page
         if (isBinary) {
-          const seen = [];
+          const seenSacn = [], seenArt = [];
           let off = 0;
           while (off + 4 <= msg.length) {
             const universe = msg.readUInt16BE(off);
             const len = msg.readUInt16BE(off + 2);
             off += 4;
-            sacn.send(universe, msg.subarray(off, off + len));
-            seen.push(universe);
+            const data = msg.subarray(off, off + len);
+            const r = routes[universe];
+            if (!r || r.sacn) { sacn.send(universe, data); seenSacn.push(universe); }
+            if (r && r.artnet) { artnet.send(universe, data); seenArt.push(universe); }
             off += len;
           }
-          sacn.retain(seen);
+          sacn.retain(seenSacn);
+          artnet.retain(seenArt);
         } else {
           try {
             const data = JSON.parse(msg);
             if (data.type === 'config' && data.sacn) sacn.configure(data.sacn);
+            if (data.type === 'config' && data.routes) routes = data.routes;
+            if (data.type === 'config' && data.artnet) artnet.configure({ ...data.artnet, interfaceIp: data.sacn?.interfaceIp ?? artnet.config.interfaceIp });
           if (data.type === 'config' && data.control) sacnIn.configure({ ...data.control, interfaceIp: data.sacn?.interfaceIp ?? sacnIn.config.interfaceIp });
           } catch (e) { /* ignore bad message */ }
         }
@@ -255,9 +265,13 @@ function startServer(opts = {}) {
 
   let lastCount = 0;
   const statusTimer = setInterval(() => {
-    const pps = sacn.packetsSent - lastCount;
-    lastCount = sacn.packetsSent;
-    const msg = JSON.stringify({ type: 'status', packetsPerSec: pps, universes: sacn.lastData.size, input: sacnIn.status() });
+    const total = sacn.packetsSent + artnet.packetsSent;
+    const pps = total - lastCount;
+    lastCount = total;
+    const msg = JSON.stringify({
+      type: 'status', packetsPerSec: pps, universes: sacn.lastData.size, artnetUniverses: artnet.lastData.size,
+      artnetBroadcast: artnet.lastData.size ? artnet.broadcastAddress() : '', input: sacnIn.status(),
+    });
     for (const c of clients) c.send(msg);
   }, 1000);
 
@@ -266,7 +280,7 @@ function startServer(opts = {}) {
     server.listen(PORT, HOST, () => {
       const port = server.address().port;
       resolve({
-        port, server, sacn, mediaDir: MEDIA_DIR, dataDir: DATA_DIR,
+        port, server, sacn, artnet, mediaDir: MEDIA_DIR, dataDir: DATA_DIR,
         close: () => {
           if (closing) return;
           closing = true;
@@ -274,7 +288,7 @@ function startServer(opts = {}) {
           clearTimeout(inTimer);
           for (const c of clients) c.close();
           clients.clear();
-          sacn.close(); sacnIn.close();
+          sacn.close(); sacnIn.close(); artnet.close();
           server.close();
         },
       });

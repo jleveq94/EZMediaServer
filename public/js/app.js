@@ -69,6 +69,7 @@ function defaultShow() {
     layers: defaultLayers(),
     settings: {
       sacn: { mode: 'multicast', unicastIp: '', interfaceIp: '', sourceName: 'EZ Media Server', priority: 100 },
+      artnet: { broadcast: '', offset: 1 },
       fps: 40, fade: 1, master: 100, speed: 100, resolution: '960x540', showOverlay: true,
       stage: { width: 12, depth: 8 }, outputDisplay: '', previewMode: 'video', haze: 60,
       control: { enabled: false, universe: 100, address: 1 },
@@ -143,29 +144,56 @@ function connect() {
   ws.onmessage = (e) => {
     try {
       const m = JSON.parse(e.data);
-      if (m.type === 'status') { serverStatus = m; updateStatus(); updateControlStatus(); }
+      if (m.type === 'status') { serverStatus = m; updateStatus(); updateControlStatus(); if (currentTab === 'settings') renderArtnetList(); }
       else if (m.type === 'dmxin') onControlDmx(m);
     } catch (err) { /* ignore */ }
   };
 }
 function sendConfig() {
   if (!wsOk) return;
-  // Per-fixture controller IPs become per-universe unicast destinations.
-  const destinations = {};
-  for (const f of show.fixtures) {
-    if (!f.ip) continue;
-    const p = patchInfo.patch.get(f.id);
-    if (p) for (const c of p.cells) destinations[c.u] = f.ip.trim();
-  }
-  ws.send(JSON.stringify({ type: 'config', sacn: { ...show.settings.sacn, destinations }, control: show.settings.control }));
+  const { routes, sacnDest, artnetDest } = outputRoutes();
+  ws.send(JSON.stringify({
+    type: 'config', sacn: { ...show.settings.sacn, destinations: sacnDest }, control: show.settings.control,
+    routes, artnet: { ...show.settings.artnet, destinations: artnetDest },
+  }));
 }
+// Which protocol(s) each universe goes out on, from the fixtures patched into it.
+// Per-fixture controller IPs become per-universe unicast destinations for that fixture's protocol.
+const PROTOCOLS = [['sacn', 'sACN'], ['artnet', 'Art-Net'], ['both', 'sACN + Art-Net']];
+const protocolOf = (f) => (f.protocol === 'artnet' || f.protocol === 'both' ? f.protocol : 'sacn');
+function outputRoutes() {
+  const routes = {}, sacnDest = {}, artnetDest = {};
+  for (const f of show.fixtures) {
+    const p = patchInfo.patch.get(f.id);
+    if (!p) continue;
+    const proto = protocolOf(f);
+    const ip = (f.ip || '').trim();
+    for (const u of new Set(p.cells.map((c) => c.u))) {
+      const r = routes[u] || (routes[u] = { sacn: false, artnet: false });
+      if (proto !== 'artnet') { r.sacn = true; if (ip) sacnDest[u] = ip; }
+      if (proto !== 'sacn') { r.artnet = true; if (ip) artnetDest[u] = ip; }
+    }
+  }
+  return { routes, sacnDest, artnetDest };
+}
+/** Art-Net address (Net:Sub-Net:Universe) an app universe goes out as. */
+function artnetAddress(u) {
+  const pa = Math.max(0, u - (show.settings.artnet?.offset === 0 ? 0 : 1));
+  return `${(pa >> 8) & 0x7f}:${(pa >> 4) & 0xf}:${pa & 0xf}`;
+}
+
 function updateStatus() {
   const dot = $('#statusDot'), txt = $('#statusText');
   if (!wsOk) { dot.className = 'dot'; txt.textContent = 'Server not connected'; return; }
   if (!show.fixtures.some(isDmx)) { dot.className = 'dot idle'; txt.textContent = 'Connected – no DMX fixtures yet'; return; }
   dot.className = serverStatus.packetsPerSec > 0 ? 'dot ok' : 'dot idle';
-  const n = patchInfo.universes.length;
-  txt.textContent = `sACN: ${n} universe${n === 1 ? '' : 's'} · ${serverStatus.packetsPerSec} pkt/s`;
+  const { routes } = outputRoutes();
+  const rs = Object.values(routes);
+  const ns = rs.filter((r) => r.sacn).length, na = rs.filter((r) => r.artnet).length;
+  const parts = [];
+  if (ns) parts.push(`sACN ${ns}`);
+  if (na) parts.push(`Art-Net ${na}`);
+  txt.textContent = `${parts.join(' + ')} universe${ns + na === 1 ? '' : 's'} · ${serverStatus.packetsPerSec} pkt/s`;
 }
 
 // ---------------------------------------------------------------- main loop
@@ -796,7 +824,7 @@ function setTab(name) {
   currentTab = name;
   document.querySelectorAll('.tabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
   document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.id === 'tab-' + name));
-  if (name === 'settings') { loadInterfaces(); loadDisplays(); renderControlMonitor(); }
+  if (name === 'settings') { loadInterfaces(); loadDisplays(); renderControlMonitor(); renderArtnetList(); }
   if (name === 'stage') { applyStageLayout(); renderStageInspector(); }
   placeViz();
 }
@@ -1195,9 +1223,10 @@ async function addFixturesWizard(kind) {
     profile: profiles[0], count: kind === 'screen' || kind === 'matrix' ? 1 : (kind === 'bar' ? 8 : 4),
     name: DEFAULT_NAMES[kind], position: kind === 'light' ? 'truss' : 'backwall', orient: 'vertical',
     pixels: profiles[0]?.pixels || 30, cols: profiles[0]?.cols || 32, rows: profiles[0]?.rows || 16,
-    patchMode: kind === 'light' ? 'fill' : 'own', ...nextFreeAddress(3),
+    patchMode: kind === 'light' ? 'fill' : 'own', ...nextFreeAddress(3), protocol: 'sacn', ip: '',
   };
   const summary = h('div', { class: 'patch-preview' });
+  const ipHint = h('p', { class: 'hint full', style: 'display:none' }, 'Art-Net: enter the node\'s or processor\'s IP address to send straight to it (most reliable), or leave it blank to broadcast on the lighting network.');
   const build = () => buildWizardFixtures(kind, v);
   const refreshSummary = () => {
     const fx = build();
@@ -1255,6 +1284,10 @@ async function addFixturesWizard(kind) {
     kind !== 'screen' ? inp('First universe', 'u', { min: 1, max: 63999 }) : null,
     kind !== 'screen' ? inp('First address', 'a', { min: 1, max: 512 }) : null,
     kind !== 'screen' ? patchModeChooser(kind, v, refreshSummary) : null,
+    kind !== 'screen' ? h('label', {}, 'Send with', h('select', { onchange: (e) => { v.protocol = e.target.value; ipHint.style.display = v.protocol === 'sacn' ? 'none' : ''; } },
+      PROTOCOLS.map(([val, label]) => h('option', { value: val }, label + (val === 'sacn' ? ' (most controllers and nodes)' : val === 'artnet' ? ' (e.g. PixelStix processor)' : ''))))) : null,
+    kind !== 'screen' ? h('label', {}, 'Controller IP (optional)', h('input', { placeholder: 'leave blank to use Settings', oninput: (e) => { v.ip = e.target.value.trim(); } })) : null,
+    ipHint,
     h('div', { class: 'full' }, summary),
     h('p', { class: 'hint full' }, 'You can drag them into exact place on the Fixtures & Mapping view afterwards.'));
   refreshSummary();
@@ -1317,7 +1350,8 @@ function buildWizardFixtures(kind, v) {
     }
     const f = {
       id: uid(), type: kind, name: nameFor(v.name, taken), channels, profile: v.profile?.id,
-      universe: u, address: a, brightness: 100, gamma: kind === 'bar' || kind === 'matrix' ? 2.2 : 1, ip: '', z: pos.z,
+      universe: u, address: a, brightness: 100, gamma: kind === 'bar' || kind === 'matrix' ? 2.2 : 1, ip: v.ip || '', z: pos.z,
+      ...(v.protocol && v.protocol !== 'sacn' ? { protocol: v.protocol } : {}),
     };
     taken.push(f);
     if (kind === 'bar') {
@@ -1454,10 +1488,28 @@ function renderUniverseSummary() {
   const us = patchInfo.universes;
   if (!us.length) { el.textContent = 'None'; return; }
   const conflicts = show.fixtures.filter((f) => patchInfo.patch.get(f.id)?.conflict);
-  el.replaceChildren(
+  const { routes } = outputRoutes();
+  const sacnU = us.filter((u) => routes[u]?.sacn), artU = us.filter((u) => routes[u]?.artnet);
+  const bothU = us.filter((u) => routes[u]?.sacn && routes[u]?.artnet);
+  el.replaceChildren(...[
     h('div', {}, `${us.length} universe${us.length > 1 ? 's' : ''}: ${compactRanges(us)}`),
+    artU.length ? h('div', {}, `sACN: ${sacnU.length ? compactRanges(sacnU) : 'none'} · Art-Net: ${compactRanges(artU)}`) : null,
+    artU.length ? h('div', { class: 'hint' }, `Art-Net addresses: ${artU.slice(0, 6).map((u) => `U${u} → ${artnetAddress(u)}`).join(', ')}${artU.length > 6 ? '…' : ''}`) : null,
+    bothU.length ? h('div', { class: 'hint' }, `Universe ${compactRanges(bothU)} goes out on both sACN and Art-Net (it has fixtures of both kinds).`) : null,
     conflicts.length ? h('div', { class: 'error' }, `⚠ Overlapping addresses: ${conflicts.map((f) => f.name).join(', ')}`) : null,
-    h('div', {}, 'Running LightKey on the same network? Keep its universes different from these.'));
+    h('div', {}, 'Running LightKey on the same network? Keep its universes different from these.')].filter(Boolean));
+}
+function renderArtnetList() {
+  const el = $('#artnetList');
+  if (!el) return;
+  const { routes, artnetDest } = outputRoutes();
+  const us = Object.keys(routes).map(Number).filter((u) => routes[u].artnet).sort((a, b) => a - b);
+  if (!us.length) { el.textContent = 'No fixtures are set to Art-Net yet.'; return; }
+  el.replaceChildren(h('b', {}, 'Sending as Art-Net:'), h('br'),
+    ...us.map((u) => h('div', {}, `Universe ${u} → Art-Net ${artnetAddress(u)} (${u - (show.settings.artnet.offset === 0 ? 0 : 1)})`
+      + (artnetDest[u] ? ` → ${artnetDest[u]}` : ' → broadcast'))));
+  const b = $('#artnetBroadcastInfo');
+  if (b) b.textContent = serverStatus.artnetBroadcast ? ` (currently ${serverStatus.artnetBroadcast})` : '';
 }
 function compactRanges(nums) {
   const out = []; let s = nums[0], p = nums[0];
@@ -1541,7 +1593,11 @@ function renderEditor() {
       [['1', 'Linear (normal)'], ['1.8', 'Punchy (gamma 1.8)'], ['2.2', 'Pixel LEDs (gamma 2.2)']].map(([v, l]) => h('option', { value: v }, l)));
     gammaSel.value = String(f.gamma ?? 1);
     grid.append(h('label', {}, 'Color response', gammaSel));
-    grid.append(h('label', {}, 'Controller IP (optional)', h('input', { value: f.ip || '', placeholder: 'uses Settings', onchange: (e) => { f.ip = e.target.value.trim(); changed(true); } })));
+    grid.append(sel('Send with', 'protocol', PROTOCOLS, true));
+    grid.append(h('label', {}, 'Controller IP (optional)', h('input', {
+      value: f.ip || '', placeholder: protocolOf(f) === 'sacn' ? 'uses Settings' : 'e.g. the processor\'s IP',
+      onchange: (e) => { f.ip = e.target.value.trim(); changed(true); },
+    })));
   }
 
   // stage placement for the visualizer
@@ -1663,6 +1719,11 @@ function bindSettings() {
   $('#sacnSource').onchange = (e) => { sc.sourceName = e.target.value || 'EZ Media Server'; commit(); };
   $('#sacnPriority').onchange = (e) => { sc.priority = Math.max(0, Math.min(200, Number(e.target.value) || 100)); commit(); };
   $('#sacnInterface').onchange = (e) => { sc.interfaceIp = e.target.value; commit(); };
+  const an = s.artnet;
+  $('#artnetOffset').value = String(an.offset === 0 ? 0 : 1);
+  $('#artnetBroadcast').value = an.broadcast || '';
+  $('#artnetOffset').onchange = (e) => { an.offset = Number(e.target.value); commit(); renderUniverseSummary(); renderArtnetList(); };
+  $('#artnetBroadcast').onchange = (e) => { an.broadcast = e.target.value.trim(); commit(); };
   $('#fps').onchange = (e) => { s.fps = Number(e.target.value); setFps(); save(); };
   $('#resolution').onchange = (e) => { s.resolution = e.target.value; applyResolution(); save(); };
   $('#outputDisplay').onchange = (e) => { s.outputDisplay = e.target.value; save(); };
@@ -1878,6 +1939,7 @@ function loadShow(data) {
   const d = defaultShow();
   show = { ...d, ...data, settings: { ...d.settings, ...(data.settings || {}), sacn: { ...d.settings.sacn, ...(data.settings?.sacn || {}) }, stage: { ...d.settings.stage, ...(data.settings?.stage || {}) } } };
   show.settings.control = { ...d.settings.control, ...(data.settings?.control || {}) };
+  show.settings.artnet = { ...d.settings.artnet, ...(data.settings?.artnet || {}) };
   show.profiles = show.profiles || [];
   // shows from before layers existed: put every clip on the bottom layer
   if (!Array.isArray(show.layers) || !show.layers.length) show.layers = defaultLayers();
