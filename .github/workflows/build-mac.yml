@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   mac:
-    runs-on: macos-14   # Apple Silicon (M1) runner; macos-latest was stuck without free runners
+    runs-on: macos-15   # Apple Silicon runner (macos-latest/macos-26 was stuck without free runners)
     steps:
       - uses: actions/checkout@v5
 
