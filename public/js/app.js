@@ -3,6 +3,8 @@ import { Engine, GENERATORS, generatorThumbnail } from './engine.js';
 import { CHANNEL_TYPES, computePatch, buildDmx, packUniverses, fixtureCells, cellCount, parseChannels, isDmx } from './mapper.js';
 import { KINDS, BUILTIN_PROFILES, POSITIONS } from './library.js';
 import { Visualizer, AIM_LABELS } from './visualizer.js';
+import { StageDesigner } from './stagedesign.js';
+import { placeOf, ensurePlace, stageDims, AIM_PRESETS, SCENERY, newScenery, matchMappingToStage, placeCentre, floorHeightAt, FT } from './stage.js';
 import { ControlInput, controlChannelMap, CONTROL_CHANNEL_COUNT, CONTROL_LAYERS } from './control.js';
 
 // ---------------------------------------------------------------- helpers
@@ -240,6 +242,7 @@ function drawFrame() {
   if (currentTab === 'show' && show.settings.previewMode !== 'stage') drawPreview($('#showPreview'), show.settings.showOverlay, false);
   else if (currentTab === 'map') drawPreview($('#mapCanvas'), true, true);
   if (vizVisible()) viz.render(show.fixtures, lastColors, engine.outputCanvas);
+  if (currentTab === 'stage' && stageLayout() === 'split' && !document.hidden) designer.draw();
   requestAnimationFrame(drawFrame);
 }
 
@@ -276,6 +279,427 @@ document.querySelectorAll('#previewToggle button').forEach((b) => b.addEventList
 }));
 document.querySelectorAll('[data-view]').forEach((b) => b.addEventListener('click', () => viz?.resetView(b.dataset.view)));
 $('#haze').oninput = (e) => { show.settings.haze = Number(e.target.value); if (viz) viz.haze = show.settings.haze / 100; save(); };
+
+// ---------------------------------------------------------------- stage designer
+// A top and front drawing of the stage where fixtures and scenery are placed where they really are.
+const photoImgs = new Map();
+function photoImage(file) {
+  if (!photoImgs.has(file)) { const img = new Image(); img.src = '/stage-photos/' + encodeURIComponent(file); photoImgs.set(file, img); }
+  return photoImgs.get(file);
+}
+let inspectorTimer = 0;
+const designer = new StageDesigner($('#designCanvas'), {
+  show: () => show,
+  colors: () => lastColors,
+  outputCanvas: () => engine.outputCanvas,
+  photo: (view) => {
+    const p = show.settings.stage.photos?.[view];
+    return p && p.file ? { p, img: photoImage(p.file) } : null;
+  },
+  changed: (final) => {
+    save();
+    if (final) { renderStageInspector(); if (currentTab === 'map') renderEditor(); }
+    else { clearTimeout(inspectorTimer); inspectorTimer = setTimeout(renderStageInspector, 250); }
+  },
+  selectionChanged: () => {
+    const fx = designer.sel.filter((x) => x.kind === 'fixture').map((x) => x.id);
+    if (fx.length === 1) selectedId = fx[0];
+    viz?.setSelected(fx);
+    renderStageInspector(true);
+  },
+});
+window.ezDesigner = designer; // handy for troubleshooting from the dev tools
+const stageLayout = () => (show.settings.stage.layout === '3d' ? '3d' : 'split');
+const unitLen = () => (show.settings.stage.units === 'ft' ? FT : 1);
+const unitName = () => (show.settings.stage.units === 'ft' ? 'ft' : 'm');
+const fmtLen = (m) => designer.fmt(m);
+
+function applyStageLayout() {
+  const split = stageLayout() === 'split';
+  $('#stageLayout').classList.toggle('split', split);
+  $('#stageLayout').classList.toggle('only3d', !split);
+  document.querySelector('.stage-toolbar').classList.toggle('only3d', !split);
+  document.querySelectorAll('#stageLayoutToggle button').forEach((b) => b.classList.toggle('active', b.dataset.layout === stageLayout()));
+  document.querySelectorAll('#designViewToggle button').forEach((b) => b.classList.toggle('active', b.dataset.dview === designer.view));
+}
+document.querySelectorAll('#stageLayoutToggle button').forEach((b) => b.addEventListener('click', () => {
+  show.settings.stage.layout = b.dataset.layout; save(); applyStageLayout();
+}));
+document.querySelectorAll('#designViewToggle button').forEach((b) => b.addEventListener('click', () => {
+  designer.adjustPhoto = false;
+  designer.setView(b.dataset.dview); applyStageLayout(); renderStageInspector();
+}));
+$('#btnFitDesign').onclick = () => designer.fit();
+document.querySelectorAll('[data-add]').forEach((b) => b.addEventListener('click', () => {
+  const st = show.settings.stage;
+  st.objects = st.objects || [];
+  const at = designer.viewCentre();
+  const o = newScenery(b.dataset.add, at);
+  if (o.type === 'truss') { const { width: W } = stageDims(st); o.x1 = -W * 0.35; o.x2 = W * 0.35; }
+  o.name = nextSceneryName(o);
+  if (o.type === 'label') o.text = o.name;
+  st.objects.push(o);
+  if (designer.view !== 'plan' && (o.type === 'label')) designer.setView('plan');
+  designer.select([{ kind: 'object', id: o.id }]);
+  applyStageLayout(); save();
+}));
+function nextSceneryName(o) {
+  const base = { riser: 'Riser', truss: 'Truss', wall: 'Flat', pillar: 'Pillar', label: 'Label' }[o.type];
+  let n = 1;
+  while ((show.settings.stage.objects || []).some((x) => x.name === `${base} ${n}`)) n++;
+  return `${base} ${n}`;
+}
+
+$('#designCanvas').addEventListener('keydown', (e) => {
+  const step = (e.shiftKey ? 10 : 1) * designer.snapStep;
+  const keys = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, designer.view === 'plan' ? -step : step], ArrowDown: [0, designer.view === 'plan' ? step : -step] };
+  if (keys[e.key]) {
+    if (designer.nudge(...keys[e.key])) { e.preventDefault(); e.stopPropagation(); save(); renderStageInspector(); }
+  } else if (e.key === 'Escape') {
+    e.stopPropagation(); // (Escape elsewhere fades to black)
+    if (designer.adjustPhoto) { designer.adjustPhoto = false; renderStageInspector(); } else designer.select([]);
+  } else if ((e.key === 'Delete' || e.key === 'Backspace') && designer.sel.some((x) => x.kind === 'object')) {
+    e.preventDefault(); e.stopPropagation();
+    deleteScenery(designer.sel.filter((x) => x.kind === 'object').map((x) => x.id));
+  } else if ((e.key === 'd' || e.key === 'D') && (e.metaKey || e.ctrlKey)) {
+    e.preventDefault(); e.stopPropagation(); duplicateScenery();
+  }
+});
+function deleteScenery(ids) {
+  const st = show.settings.stage;
+  st.objects = (st.objects || []).filter((o) => !ids.includes(o.id));
+  designer.select(designer.sel.filter((x) => !(x.kind === 'object' && ids.includes(x.id))));
+  save();
+}
+function duplicateScenery() {
+  const st = show.settings.stage;
+  const copies = designer.selectedItems().filter((x) => x.kind === 'object').map(({ item }) => {
+    const o = JSON.parse(JSON.stringify(item));
+    o.id = newScenery(o.type).id;
+    const off = 0.5;
+    if ('x1' in o) { o.x1 += off; o.x2 += off; if (designer.view === 'plan') { o.z1 += off; o.z2 += off; } } else { o.x += off; if ('z' in o) o.z += off; }
+    o.name = nextSceneryName(o);
+    return o;
+  });
+  if (!copies.length) return;
+  st.objects.push(...copies);
+  designer.select(copies.map((o) => ({ kind: 'object', id: o.id })));
+  save();
+}
+
+// ---------- photos ----------
+async function shrinkImage(file, max = 2400) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('Not an image')); i.src = url; });
+    const k = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+    const c = document.createElement('canvas');
+    c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    const blob = await new Promise((res) => c.toBlob(res, 'image/jpeg', 0.88));
+    return { blob, aspect: c.width / c.height };
+  } finally { URL.revokeObjectURL(url); }
+}
+async function importStagePhoto(view) {
+  const input = h('input', { type: 'file', accept: 'image/*' });
+  const file = await new Promise((res) => { input.onchange = () => res(input.files[0]); input.click(); });
+  if (!file) return;
+  toast('Loading photo…', 20000);
+  try {
+    const { blob, aspect } = await shrinkImage(file);
+    const base = (file.name.replace(/\.[^.]+$/, '') || 'stage').replace(/[^\w\- ]+/g, '_');
+    const r = await fetch('/api/stage-photo?name=' + encodeURIComponent(base + '.jpg'), { method: 'POST', body: blob });
+    const out = await r.json();
+    if (!r.ok) throw new Error(out.error || 'upload failed');
+    const st = show.settings.stage;
+    const { width: W, depth: D } = stageDims(st);
+    st.photos = st.photos || {};
+    const w = view === 'plan' ? Math.max(W, D * aspect) * 1.05 : W * 1.15;
+    st.photos[view] = view === 'plan'
+      ? { file: out.file, aspect, w, x: 0, z: D / 2, opacity: 60, show3d: true }
+      : { file: out.file, aspect, w, x: 0, y: -0.3, opacity: 60, show3d: false };
+    save();
+    designer.select([]);
+    designer.setView(view);
+    designer.adjustPhoto = true;
+    applyStageLayout(); renderStageInspector();
+    toast(view === 'plan' ? 'Drag and resize the drawing until the stage outline lines up with it.' : 'Drag and resize the photo until the stage floor and width line up with it.', 6000);
+  } catch (e) { toast('Could not use that photo: ' + e.message, 5000); }
+}
+$('#btnStagePhoto').onclick = async () => {
+  let choice = null;
+  const body = h('div', { class: 'kind-grid' },
+    h('button', { type: 'button', onclick: () => { choice = 'front'; closeDialog(); } }, h('span', { class: 'kind-icon' }, '🖼'), h('b', {}, 'Front photo'),
+      h('small', {}, 'A photo of the stage taken from the middle of the room. Trace where your lights hang, in the Front view.')),
+    h('button', { type: 'button', onclick: () => { choice = 'plan'; closeDialog(); } }, h('span', { class: 'kind-icon' }, '📐'), h('b', {}, 'Floor plan'),
+      h('small', {}, 'A drawing of the stage from above (or an overhead photo). Trace risers, truss and where things stand, in the Top view.')));
+  await openDialog('Use a photo of your stage', h('div', {}, h('p', { class: 'hint' }, 'The photo goes behind the designer as a guide. Line it up with the stage, then drag your fixtures over the real ones. A phone photo is fine.'), body), [{ label: 'Cancel', value: null }]);
+  if (choice) importStagePhoto(choice);
+};
+
+// ---------- match the video mapping to the stage ----------
+let mappingBackup = null;
+$('#btnMatchVideo').onclick = async () => {
+  if (!show.fixtures.length) { toast('Add some fixtures first'); return; }
+  let fit = 'rig';
+  const opt = (value, title, text) => h('label', { class: 'check', style: 'align-items:flex-start;margin:8px 0' },
+    h('input', { type: 'radio', name: 'fit', checked: value === fit, onchange: () => { fit = value; } }),
+    h('span', {}, h('b', {}, title), h('br'), h('small', { class: 'hint' }, text)));
+  const body = h('div', {},
+    h('p', {}, 'This changes the video mapping so each fixture shows the part of the picture that matches where it really is, as seen from the audience. Fixtures you haven\'t moved in the designer keep their current spot.'),
+    opt('rig', 'Spread the picture over the rig', 'The whole picture is stretched over the area your fixtures cover. Best for pixel bars and lights.'),
+    opt('stage', 'Picture covers the whole stage', 'The picture spans the full stage width, standing on the floor, like a projection on the back wall.'),
+    h('p', { class: 'hint' }, 'You can undo this from the Stage panel.'));
+  const ok = await openDialog('Match the video to the stage', body, [{ label: 'Cancel', value: false }, { label: 'Match Video', value: true, class: 'primary' }]);
+  if (!ok) return;
+  mappingBackup = JSON.parse(JSON.stringify(show.fixtures.map((f) => ({ id: f.id, x: f.x, y: f.y, w: f.w, h: f.h, x1: f.x1, y1: f.y1, x2: f.x2, y2: f.y2, place: f.place }))));
+  matchMappingToStage(show.fixtures, show.settings.stage, fit);
+  save(); renderEditor(); renderStageInspector();
+  toast('The video now lands on each fixture where it really hangs');
+};
+function undoMatch() {
+  if (!mappingBackup) return;
+  for (const b of mappingBackup) {
+    const f = show.fixtures.find((x) => x.id === b.id);
+    if (!f) continue;
+    for (const k of ['x', 'y', 'w', 'h', 'x1', 'y1', 'x2', 'y2']) if (b[k] !== undefined) f[k] = b[k];
+    if (b.place) f.place = b.place; else delete f.place;
+  }
+  mappingBackup = null;
+  save(); renderEditor(); renderStageInspector();
+  toast('Video mapping restored');
+}
+
+// ---------- inspector ----------
+function lenInput(label, get, set, opts = {}) {
+  const k = unitLen();
+  return h('label', {}, `${label} (${unitName()})`, h('input', {
+    type: 'number', step: opts.step ?? (k === 1 ? 0.1 : 0.5), min: opts.min != null ? opts.min / k : undefined,
+    value: Math.round((get() / k) * 100) / 100,
+    onchange: (e) => {
+      const v = Number(e.target.value);
+      if (e.target.value === '' || Number.isNaN(v)) return;
+      set(Math.round(v * k * 1000) / 1000);
+      save(); if (opts.rerender) renderStageInspector();
+    },
+  }));
+}
+function numInput(label, get, set, attrs = {}) {
+  return h('label', {}, label, h('input', {
+    type: 'number', ...attrs, value: get(),
+    onchange: (e) => { const v = Number(e.target.value); if (e.target.value === '' || Number.isNaN(v)) return; set(v); save(); },
+  }));
+}
+function textInput(label, get, set) {
+  return h('label', {}, label, h('input', { value: get() ?? '', oninput: (e) => { set(e.target.value); save(); } }));
+}
+
+function renderStageInspector(force = false) {
+  const box = $('#stageInspector');
+  if (!box) return;
+  // don't rebuild under someone who is typing in it (unless what they're looking at changed)
+  if (!force && box.contains(document.activeElement) && document.activeElement.matches('input[type=number], input:not([type])')) return;
+  box.replaceChildren();
+  const items = designer.selectedItems();
+  if (items.length === 1 && items[0].kind === 'fixture') inspectFixture(box, items[0].item);
+  else if (items.length === 1) inspectObject(box, items[0].item);
+  else if (items.length > 1) inspectMany(box, items);
+  else inspectStage(box);
+}
+
+function inspectStage(box) {
+  const st = show.settings.stage;
+  const { width: W, depth: D } = stageDims(st);
+  box.append(h('h3', {}, 'Stage'),
+    h('div', { class: 'grid2' },
+      h('label', {}, 'Units', h('select', { onchange: (e) => { st.units = e.target.value; save(); renderStageInspector(); } },
+        h('option', { value: 'm', selected: st.units !== 'ft' }, 'Metres'), h('option', { value: 'ft', selected: st.units === 'ft' }, 'Feet'))),
+      h('span'),
+      lenInput('Width', () => W, (v) => { st.width = Math.max(2, Math.min(80, v)); placeViz(); designer.cam = null; }, { min: 2 }),
+      lenInput('Depth', () => D, (v) => { st.depth = Math.max(2, Math.min(80, v)); placeViz(); designer.cam = null; }, { min: 2 })));
+  for (const view of ['front', 'plan']) {
+    const p = st.photos?.[view];
+    const title = view === 'front' ? 'Front photo' : 'Floor plan';
+    box.append(h('h4', {}, title));
+    if (!p) {
+      box.append(h('div', { class: 'btns' }, h('button', { onclick: () => importStagePhoto(view) }, `📷 Add ${title.toLowerCase()}…`)));
+      continue;
+    }
+    const adjusting = designer.adjustPhoto && designer.view === view;
+    box.append(
+      h('img', { class: 'photo-thumb', src: '/stage-photos/' + encodeURIComponent(p.file), alt: title }),
+      h('label', {}, 'See-through', h('input', { type: 'range', min: 10, max: 100, value: p.opacity ?? 60, oninput: (e) => { p.opacity = Number(e.target.value); save(); } })),
+      h('div', { class: 'grid2' },
+        lenInput('Photo width', () => p.w, (v) => { p.w = Math.max(0.5, v); }, { min: 0.5 }),
+        h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: !!p.show3d, onchange: (e) => { p.show3d = e.target.checked; save(); } }), 'Show in 3D')),
+      h('div', { class: 'btns' },
+        h('button', { class: adjusting ? 'on' : '', onclick: () => {
+          designer.adjustPhoto = !adjusting; designer.setView(view); designer.sel = []; applyStageLayout(); renderStageInspector();
+        } }, adjusting ? '✓ Done adjusting' : '✥ Move / resize'),
+        h('button', { onclick: () => importStagePhoto(view) }, 'Replace…'),
+        h('button', { class: 'danger', onclick: () => { delete st.photos[view]; designer.adjustPhoto = false; save(); renderStageInspector(); } }, 'Remove')));
+  }
+  if (mappingBackup) box.append(h('h4', {}, 'Video mapping'), h('div', { class: 'btns' }, h('button', { onclick: undoMatch }, '↶ Undo "Match video to stage"')));
+  box.append(h('h4', {}, 'How to'),
+    h('p', { class: 'tip' }, 'Click a fixture or piece of scenery to select it, and drag to move it. Shift-click or Shift-drag selects several.'),
+    h('p', { class: 'tip' }, 'Use the Top view for where things stand on the stage, and the Front view for how high they are.'),
+    h('p', { class: 'tip' }, 'Drag empty space to pan, scroll to zoom, double-click to fit. Arrow keys nudge (Shift = bigger steps). Hold Alt while dragging to turn off snapping.'),
+    h('p', { class: 'tip' }, 'Drop a light onto a truss in the Top view and it hangs from it. Things standing on the floor step up onto risers.'));
+}
+
+function fixtureKindLabel(f) { return KINDS[f.type]?.label || f.type; }
+
+function inspectFixture(box, f) {
+  const st = show.settings.stage;
+  const placed = !!f.place;
+  const P = () => {
+    // the first change gives the fixture its own stage position: refresh to show that
+    if (!f.place) { ensurePlace(f, st); setTimeout(() => renderStageInspector(true)); }
+    return f.place;
+  };
+  const p = placeOf(f, st);
+  box.append(h('h3', {}, f.name), h('p', { class: 'tip' }, fixtureKindLabel(f) + (placed ? '' : ' · not placed yet (shown where it sits on the video)')));
+  const grid = h('div', { class: 'grid2' });
+  if (f.type === 'bar') {
+    box.append(h('h4', {}, 'Pixel 1 end (green)'));
+    box.append(h('div', { class: 'grid2' },
+      lenInput('Across', () => p.x1, (v) => { P().x1 = v; }), lenInput('Height', () => p.y1, (v) => { P().y1 = v; }),
+      lenInput('From back wall', () => p.z1, (v) => { P().z1 = v; })));
+    box.append(h('h4', {}, 'Other end'));
+    box.append(h('div', { class: 'grid2' },
+      lenInput('Across', () => p.x2, (v) => { P().x2 = v; }), lenInput('Height', () => p.y2, (v) => { P().y2 = v; }),
+      lenInput('From back wall', () => p.z2, (v) => { P().z2 = v; })));
+    const len = Math.hypot(p.x2 - p.x1, p.y2 - p.y1, p.z2 - p.z1);
+    box.append(h('div', { class: 'grid2' },
+      lenInput('Length', () => len, (v) => {
+        // keep the pixel 1 end where it is and stretch toward the other end
+        const q = P(), L = Math.max(0.01, Math.hypot(q.x2 - q.x1, q.y2 - q.y1, q.z2 - q.z1)), k = Math.max(0.05, v) / L;
+        q.x2 = q.x1 + (q.x2 - q.x1) * k; q.y2 = q.y1 + (q.y2 - q.y1) * k; q.z2 = q.z1 + (q.z2 - q.z1) * k;
+        if (L < 0.02) { q.y2 = q.y1 + Math.max(0.05, v); }
+      }, { min: 0.05, rerender: true }),
+      h('p', { class: 'tip', style: 'align-self:end' }, `${f.pixels} pixels`)));
+    const setLen = (vertical) => {
+      const q = P(), L = Math.max(0.1, Math.hypot(q.x2 - q.x1, q.y2 - q.y1, q.z2 - q.z1));
+      const bx = Math.min(q.x1, q.x2), by = Math.min(q.y1, q.y2), cz = (q.z1 + q.z2) / 2, cx = (q.x1 + q.x2) / 2;
+      if (vertical) Object.assign(q, { x1: cx, x2: cx, y1: by, y2: by + L, z1: cz, z2: cz });
+      else Object.assign(q, { x1: cx - L / 2, x2: cx + L / 2, y1: by, y2: by, z1: cz, z2: cz });
+      save(); renderStageInspector();
+    };
+    box.append(h('div', { class: 'btns' },
+      h('button', { onclick: () => setLen(true) }, '↕ Stand up'),
+      h('button', { title: 'Rest the lower end on the floor (or the riser it is over)', onclick: () => {
+        const q = P(), c = placeCentre(f, q), d = floorHeightAt(st.objects, c.x, c.z) - Math.min(q.y1, q.y2);
+        q.y1 += d; q.y2 += d; save(); renderStageInspector();
+      } }, '⤓ On the floor'),
+      h('button', { onclick: () => setLen(false) }, '↔ Lay flat'),
+      h('button', { title: 'Swap which end is pixel 1', onclick: () => { const q = P(); [q.x1, q.y1, q.z1, q.x2, q.y2, q.z2] = [q.x2, q.y2, q.z2, q.x1, q.y1, q.z1]; [f.x1, f.y1, f.x2, f.y2] = [f.x2, f.y2, f.x1, f.y1]; save(); renderStageInspector(); } }, '⇅ Flip')));
+  } else {
+    grid.append(
+      lenInput('Across (from centre)', () => p.x, (v) => { P().x = v; }),
+      lenInput('Height', () => p.y, (v) => { P().y = v; }),
+      lenInput('From back wall', () => p.z, (v) => { P().z = v; }));
+    if (f.type === 'matrix' || f.type === 'screen') {
+      grid.append(
+        lenInput('Width', () => p.w, (v) => { P().w = Math.max(0.05, v); }),
+        lenInput('Panel height', () => p.h, (v) => { P().h = Math.max(0.05, v); }),
+        numInput('Turned (°)', () => p.yaw || 0, (v) => { P().yaw = v; }, { step: 5, min: -180, max: 180 }));
+    }
+    box.append(grid);
+    if (f.type === 'light') {
+      box.append(h('h4', {}, 'Pointing'),
+        h('div', { class: 'grid2' },
+          numInput('Pan (°)', () => p.pan, (v) => { P().pan = v; }, { step: 5, min: -180, max: 180 }),
+          numInput('Tilt (°)', () => p.tilt, (v) => { P().tilt = Math.max(-90, Math.min(90, v)); }, { step: 5, min: -90, max: 90 })),
+        h('p', { class: 'tip' }, 'Pan 0° = toward the audience, 180° = at the back wall. Tilt −90° = straight down. In the Top view, drag the yellow dot to pan.'),
+        h('div', { class: 'btns' }, h('button', { title: 'Sit it on the floor (or the riser it is over)', onclick: () => {
+          const q = P(); q.y = floorHeightAt(st.objects, q.x, q.z) + 0.15; save(); renderStageInspector();
+        } }, '⤓ On the floor')),
+        h('div', { class: 'btns' }, Object.entries(AIM_PRESETS).map(([k, a]) => h('button', {
+          onclick: () => { Object.assign(P(), { pan: a.pan, tilt: a.tilt }); f.aim = k; save(); renderStageInspector(); },
+        }, a.label))));
+    }
+  }
+  box.append(h('h4', {}, 'Video'),
+    h('p', { class: 'tip' }, 'Where it samples the video is set on the Fixtures & Mapping tab, or use ⇄ Match video to stage.'),
+    h('div', { class: 'btns' },
+      h('button', { onclick: () => { selectedId = f.id; setTab('map'); renderEditor(); } }, '💡 Fixture settings'),
+      placed ? h('button', { title: 'Forget the stage position and show it where it sits on the video again', onclick: () => { delete f.place; save(); renderStageInspector(); } }, '↺ Reset position') : null));
+}
+
+function inspectObject(box, o) {
+  box.append(h('h3', {}, SCENERY[o.type]?.label || 'Scenery'));
+  const grid = h('div', { class: 'grid2' });
+  if (o.type === 'label') grid.append(textInput('Text', () => o.text, (v) => { o.text = v; o.name = v; }));
+  else grid.append(textInput('Name', () => o.name, (v) => { o.name = v; }));
+  grid.append(h('span'));
+  if (o.type === 'riser') {
+    grid.append(
+      lenInput('Width', () => o.w, (v) => { o.w = Math.max(0.1, v); }), lenInput('Depth', () => o.d, (v) => { o.d = Math.max(0.1, v); }),
+      lenInput('Height', () => o.h, (v) => { o.h = Math.max(0.01, v); }), numInput('Turned (°)', () => o.rot || 0, (v) => { o.rot = v; }, { step: 5 }),
+      lenInput('Across (centre)', () => o.x, (v) => { o.x = v; }), lenInput('From back wall', () => o.z, (v) => { o.z = v; }));
+  } else if (o.type === 'truss' || o.type === 'wall') {
+    if (o.type === 'truss') grid.append(lenInput('Height (trim)', () => o.y, (v) => { o.y = Math.max(0, v); }), lenInput('Truss size', () => o.size || 0.3, (v) => { o.size = Math.max(0.05, v); }));
+    else grid.append(lenInput('Height', () => o.h, (v) => { o.h = Math.max(0.1, v); }), h('span'));
+    grid.append(
+      lenInput('Start across', () => o.x1, (v) => { o.x1 = v; }), lenInput('Start from wall', () => o.z1, (v) => { o.z1 = v; }),
+      lenInput('End across', () => o.x2, (v) => { o.x2 = v; }), lenInput('End from wall', () => o.z2, (v) => { o.z2 = v; }));
+  } else if (o.type === 'pillar') {
+    grid.append(
+      lenInput('Diameter', () => (o.r || 0.25) * 2, (v) => { o.r = Math.max(0.05, v / 2); }), lenInput('Height', () => o.h, (v) => { o.h = Math.max(0.1, v); }),
+      lenInput('Across (centre)', () => o.x, (v) => { o.x = v; }), lenInput('From back wall', () => o.z, (v) => { o.z = v; }));
+  } else {
+    grid.append(lenInput('Across (centre)', () => o.x, (v) => { o.x = v; }), lenInput('From back wall', () => o.z, (v) => { o.z = v; }));
+  }
+  if (o.type === 'truss' || o.type === 'wall') {
+    box.append(grid, h('p', { class: 'tip' }, `Length ${fmtLen(Math.hypot(o.x2 - o.x1, o.z2 - o.z1))}. Drag the white dots in the Top view to change the ends.`));
+  } else box.append(grid);
+  box.append(h('div', { class: 'btns' },
+    h('button', { onclick: duplicateScenery }, '⧉ Duplicate'),
+    h('button', { class: 'danger', onclick: () => deleteScenery([o.id]) }, '🗑 Delete')));
+}
+
+function inspectMany(box, items) {
+  const fx = items.filter((x) => x.kind === 'fixture').map((x) => x.item);
+  box.append(h('h3', {}, `${items.length} selected`), h('p', { class: 'tip' }, 'Drag any of them to move them all together.'));
+  if (fx.length >= 2) {
+    const st = show.settings.stage;
+    const spread = () => {
+      const sorted = [...fx].sort((a, b) => placeCentre(a, placeOf(a, st)).x - placeCentre(b, placeOf(b, st)).x);
+      const first = placeCentre(sorted[0], placeOf(sorted[0], st)).x, last = placeCentre(sorted.at(-1), placeOf(sorted.at(-1), st)).x;
+      sorted.forEach((f, i) => {
+        const p = ensurePlace(f, st), c = placeCentre(f, p);
+        const target = first + ((last - first) * i) / (sorted.length - 1);
+        const dx = target - c.x;
+        if (f.type === 'bar') { p.x1 += dx; p.x2 += dx; } else p.x += dx;
+      });
+      save();
+    };
+    const align = (axis) => {
+      const ref = placeOf(fx[0], st);
+      const v = axis === 'y' ? (fx[0].type === 'bar' ? Math.min(ref.y1, ref.y2) : ref.y) : placeCentre(fx[0], ref).z;
+      for (const f of fx) {
+        const p = ensurePlace(f, st);
+        if (f.type === 'bar') {
+          const d = axis === 'y' ? v - Math.min(p.y1, p.y2) : v - (p.z1 + p.z2) / 2;
+          if (axis === 'y') { p.y1 += d; p.y2 += d; } else { p.z1 += d; p.z2 += d; }
+        } else p[axis] = v;
+      }
+      save();
+    };
+    const lights = fx.filter((f) => f.type === 'light');
+    box.append(h('h4', {}, 'Arrange'), h('div', { class: 'btns' },
+      h('button', { title: 'Even gaps between them, from the leftmost to the rightmost', onclick: spread }, '↔ Spread evenly'),
+      h('button', { title: 'Same height as the first one you selected', onclick: () => align('y') }, '⎯ Same height'),
+      h('button', { title: 'Same distance from the back wall as the first one you selected', onclick: () => align('z') }, '⇵ Same depth')));
+    if (lights.length >= 2) {
+      box.append(h('h4', {}, 'Point all lights'), h('div', { class: 'btns' }, Object.entries(AIM_PRESETS).map(([k, a]) => h('button', {
+        onclick: () => { for (const f of lights) { Object.assign(ensurePlace(f, st), { pan: a.pan, tilt: a.tilt }); f.aim = k; } save(); },
+      }, a.label))));
+    }
+  }
+  const objs = items.filter((x) => x.kind === 'object');
+  if (objs.length) box.append(h('div', { class: 'btns' }, h('button', { class: 'danger', onclick: () => deleteScenery(objs.map((x) => x.id)) }, `🗑 Delete ${objs.length} scenery`)));
+}
 
 // ---------------------------------------------------------------- preview drawing
 function fitCanvas(c) {
@@ -373,6 +797,7 @@ function setTab(name) {
   document.querySelectorAll('.tabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
   document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.id === 'tab-' + name));
   if (name === 'settings') { loadInterfaces(); loadDisplays(); renderControlMonitor(); }
+  if (name === 'stage') { applyStageLayout(); renderStageInspector(); }
   placeViz();
 }
 document.querySelectorAll('.tabs button').forEach((b) => b.addEventListener('click', () => setTab(b.dataset.tab)));
@@ -1120,14 +1545,23 @@ function renderEditor() {
   }
 
   // stage placement for the visualizer
-  grid.append(num('Distance from back wall (m)', 'z', { min: 0, max: 30, step: 0.1, def: 0.3 }, false));
-  if (f.type === 'light') grid.append(sel('Pointing', 'aim', Object.entries(AIM_LABELS)));
+  if (f.place) {
+    grid.append(h('div', { class: 'full hint' }, 'Placed on the stage. Its position and pointing are set in 🎭 Stage View. ',
+      h('button', { type: 'button', onclick: () => { setTab('stage'); designer.selectFixture(f.id); } }, 'Show on stage')));
+  } else {
+    grid.append(num('Distance from back wall (m)', 'z', { min: 0, max: 30, step: 0.1, def: 0.3 }, false));
+    if (f.type === 'light') grid.append(sel('Pointing', 'aim', Object.entries(AIM_LABELS)));
+  }
   if (f.type !== 'screen') grid.append(h('label', { class: 'check full' }, h('input', { type: 'checkbox', checked: f.enabled !== false, onchange: (e) => { f.enabled = e.target.checked; changed(false); } }), 'Output enabled'));
 
   const p = patchInfo.patch.get(f.id);
   const actions = h('div', { class: 'row' },
     f.type !== 'screen' ? h('button', { title: 'Light this fixture up full white for 3 seconds', onclick: () => { identify.set(f.id, Date.now() + 3000); } }, '💡 Identify') : null,
-    f.type === 'bar' ? h('button', { title: 'Swap which end is pixel 1', onclick: () => { [f.x1, f.y1, f.x2, f.y2] = [f.x2, f.y2, f.x1, f.y1]; save(); } }, '⇅ Flip Direction') : null,
+    f.type === 'bar' ? h('button', { title: 'Swap which end is pixel 1', onclick: () => {
+      [f.x1, f.y1, f.x2, f.y2] = [f.x2, f.y2, f.x1, f.y1];
+      if (f.place) { const q = f.place; [q.x1, q.y1, q.z1, q.x2, q.y2, q.z2] = [q.x2, q.y2, q.z2, q.x1, q.y1, q.z1]; }
+      save();
+    } }, '⇅ Flip Direction') : null,
     h('button', {
       onclick: () => {
         const copy = { ...structuredClone(f), id: uid(), name: nameFor(f.name.replace(/\s*\d+$/, '')) };
@@ -1231,9 +1665,6 @@ function bindSettings() {
   $('#sacnInterface').onchange = (e) => { sc.interfaceIp = e.target.value; commit(); };
   $('#fps').onchange = (e) => { s.fps = Number(e.target.value); setFps(); save(); };
   $('#resolution').onchange = (e) => { s.resolution = e.target.value; applyResolution(); save(); };
-  $('#stageWidth').value = s.stage.width; $('#stageDepth').value = s.stage.depth;
-  $('#stageWidth').onchange = (e) => { s.stage.width = Math.max(2, Math.min(60, Number(e.target.value) || 12)); placeViz(); save(); };
-  $('#stageDepth').onchange = (e) => { s.stage.depth = Math.max(2, Math.min(60, Number(e.target.value) || 8)); placeViz(); save(); };
   $('#outputDisplay').onchange = (e) => { s.outputDisplay = e.target.value; save(); };
   $('#haze').value = s.haze ?? 60;
 }

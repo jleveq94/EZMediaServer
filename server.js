@@ -40,7 +40,8 @@ function startServer(opts = {}) {
   const MEDIA_DIR = opts.mediaDir || path.join(__dirname, 'media');
   const DATA_DIR = opts.dataDir || path.join(__dirname, 'data');
   const SHOW_FILE = path.join(DATA_DIR, 'show.json');
-  for (const d of [MEDIA_DIR, DATA_DIR]) fs.mkdirSync(d, { recursive: true });
+  const PHOTO_DIR = path.join(DATA_DIR, 'Stage Photos'); // reference photos for the Stage Designer
+  for (const d of [MEDIA_DIR, DATA_DIR, PHOTO_DIR]) fs.mkdirSync(d, { recursive: true });
   const sacn = new SacnSender();
   const sacnIn = new SacnReceiver(sacn.cid); // ignores our own output
   let closing = false;
@@ -178,6 +179,20 @@ function startServer(opts = {}) {
       if (p === '/api/interfaces') return sendJson(res, 200, listInterfaces());
       if (p === '/api/status') return sendJson(res, 200, { packetsSent: sacn.packetsSent, universes: [...sacn.lastData.keys()] });
 
+      if (p === '/api/stage-photo' && req.method === 'POST') {
+        const name = safeName(url.searchParams.get('name'));
+        if (!name || !/\.(jpe?g|png|webp)$/i.test(name)) return sendJson(res, 400, { error: 'Unsupported file type' });
+        const body = await readBody(req, 40 * 1024 * 1024);
+        const ext = path.extname(name).toLowerCase();
+        const file = `${path.basename(name, ext).slice(0, 60)}-${Date.now().toString(36)}${ext}`;
+        fs.writeFileSync(path.join(PHOTO_DIR, file), body);
+        return sendJson(res, 200, { ok: true, file });
+      }
+      if (p.startsWith('/stage-photos/')) {
+        const name = safeName(p.slice('/stage-photos/'.length));
+        if (!name) { res.writeHead(404); res.end(); return; }
+        return serveFile(req, res, path.join(PHOTO_DIR, name));
+      }
       if (p.startsWith('/media/')) {
         const name = safeName(p.slice('/media/'.length));
         if (!name) { res.writeHead(404); res.end(); return; }

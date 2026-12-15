@@ -94,15 +94,42 @@
 
     <!-- ================= STAGE ================= -->
     <section id="tab-stage" class="tab">
-      <div class="stage-wrap" id="stageWrap">
-        <div class="stage-tools">
-          <button data-view="front">Front</button>
-          <button data-view="side">Side</button>
-          <button data-view="top">Top</button>
-          <label class="haze">Haze <input type="range" id="haze" min="0" max="100" value="60"></label>
+      <div class="stage-toolbar">
+        <div class="seg-inline" id="stageLayoutToggle" title="Show the Stage Designer next to the 3D view, or the 3D view on its own">
+          <button data-layout="split" class="active">◧ Design + 3D</button>
+          <button data-layout="3d">▣ 3D only</button>
         </div>
+        <div class="seg-inline design-only" id="designViewToggle" title="Which way you look at the stage in the designer">
+          <button data-dview="plan" class="active">Top (plan)</button>
+          <button data-dview="front">Front</button>
+        </div>
+        <div class="add-scenery design-only">
+          <span class="hint">Add:</span>
+          <button data-add="riser" title="A riser, platform or drum riser">▭ Riser</button>
+          <button data-add="truss" title="Overhead truss or pipe to hang lights on">═ Truss</button>
+          <button data-add="wall" title="A wall, flat or set piece">▮ Wall</button>
+          <button data-add="pillar" title="A pillar or column">● Pillar</button>
+          <button data-add="label" title="A text label (e.g. Pulpit, Drums)">T Label</button>
+        </div>
+        <button id="btnStagePhoto" class="design-only" title="Use a photo or drawing of your stage as a guide">📷 Photo…</button>
+        <button id="btnMatchVideo" title="Make the video land on each fixture according to where it really hangs">⇄ Match video to stage</button>
       </div>
-      <p class="hint">Drag to orbit, scroll to zoom, right-drag to pan. Fixtures appear where you placed them on the Fixtures &amp; Mapping view. Set how far each fixture is from the back wall, and which way lights point, in its settings. Stage size is in Settings.</p>
+      <div class="stage-layout split" id="stageLayout">
+        <div class="designer-pane design-only">
+          <canvas id="designCanvas" tabindex="0"></canvas>
+          <button id="btnFitDesign" class="fit-btn" title="Fit the stage to the window (or double-click empty space)">⤢ Fit</button>
+        </div>
+        <div class="stage-wrap" id="stageWrap">
+          <div class="stage-tools">
+            <button data-view="front">Front</button>
+            <button data-view="side">Side</button>
+            <button data-view="top">Top</button>
+            <label class="haze">Haze <input type="range" id="haze" min="0" max="100" value="60"></label>
+          </div>
+        </div>
+        <aside class="stage-side panel" id="stageInspector"></aside>
+      </div>
+      <p class="hint" id="stageHint">Drag fixtures in the designer to where they really are. In the 3D view, drag to orbit, scroll to zoom and right-drag to pan.</p>
     </section>
 
     <!-- ================= SETTINGS ================= -->
@@ -155,14 +182,6 @@
               <select id="outputDisplay"></select></label>
             <p class="hint">In the app, the Output Window opens full screen on this display automatically.</p>
           </div>
-        </div>
-        <div class="panel">
-          <h3>Stage (for the visualizer)</h3>
-          <div class="grid2">
-            <label>Stage width (m) <input type="number" id="stageWidth" min="2" max="60" step="0.5"></label>
-            <label>Stage depth (m) <input type="number" id="stageDepth" min="2" max="60" step="0.5"></label>
-          </div>
-          <p class="hint">The video picture is spread across the stage width. A 12 m wide stage means the picture is 12 m × 6.75 m in the visualizer.</p>
         </div>
         <div class="panel">
           <h3>Show File</h3>

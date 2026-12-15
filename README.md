@@ -125,19 +125,53 @@ pixel are exactly what's being sent.
 Per-fixture settings:
 - **Shows:** *the video* (pixel-mapped) or *a fixed colour*. Handy for lights that should just hold a colour.
 - **Brightness**, **Colour response** (choose *Pixel LEDs (gamma 2.2)* for smooth pixel fades), **Controller IP** (optional unicast).
-- **Distance from back wall** and **Pointing** (for lights): only used by the 3D visualizer.
+- **Distance from back wall** and **Pointing** (for lights): only used by the 3D view until you place the fixture in the Stage Designer (🎭 Stage View), where its real position and pointing are set.
 - **💡 Identify** flashes the fixture white for 3 seconds. **⇅ Flip Direction** swaps which end of a bar is pixel 1 (green handle).
 - Overlapping addresses are flagged in red.
 
 > Pixel counts and colour order vary by product. Check your Pixel Stix / pixel controller documentation for the number of
 > pixels per stick and how its universes are laid out, and enter the same values here. If red shows as green, try **GRB**.
 
-## 3. See it (🎭 Stage View)
+## 3. Build your stage (🎭 Stage View)
 
-A 3D model of your stage: back wall, floor, a few rows of seats, and every fixture lit live, with pixel bars glowing pixel by
-pixel, pars throwing coloured beams (adjust the **Haze** slider), matrices and LED walls showing the video.
-Drag to orbit, scroll to zoom, right-drag to pan, or use **Front / Side / Top**. On the Show tab, the preview has a
-**Video | Stage** switch so you can watch the stage while you run the service. Set the stage size in Settings.
+The Stage View has a **Stage Designer** (a drawing of your stage) next to a live **3D view**. Put every fixture where it
+really hangs, and the 3D view shows what your looks will do on the real rig.
+
+**Designer basics**
+- **Top (plan)** looks down on the stage: use it for where things stand and how far they are from the back wall.
+  **Front** looks at the stage from the audience: use it for how high things are.
+- Click to select, drag to move. Shift-click (or Shift-drag a box) to select several and move them together.
+- Drag empty space to pan, scroll to zoom, double-click (or **⤢ Fit**) to see the whole stage. Arrow keys nudge.
+  Positions snap to 10 cm (or ½ ft); hold **Alt** while dragging to place freely.
+- Pick **metres or feet**, and set the stage width and depth, in the panel on the right (click empty space to see it).
+
+**Fixtures**
+- **Pixel bars:** drag the white and green dots to set the ends (green = pixel 1). Type the real **Length**, then use
+  **↕ Stand up**, **↔ Lay flat** and **⤓ On the floor**.
+- **Lights:** set **Height**, then **Pan/Tilt** or a preset (*Straight down*, *Toward the audience*…). In the Top view,
+  drag the yellow dot to turn the light.
+- **LED walls / matrices:** set width, height and **Turned** angle (or drag the white dot in the Top view).
+- Several selected: **↔ Spread evenly**, **Same height**, **Same depth**, or point all the lights at once.
+- **↺ Reset position** puts a fixture back where it sits on the video picture.
+
+**Scenery:** add **Risers**, **Truss**, **Walls/flats**, **Pillars** and **Labels** (e.g. "Pulpit", "Drums") from the
+toolbar. Drop a light onto a truss in the Top view and it hangs from it; things standing on the floor step up onto risers.
+Select scenery and press Delete to remove it, or Ctrl/⌘-D to duplicate it.
+
+**Build it from a photo:** click **📷 Photo…**
+- **Front photo:** a phone photo of the stage taken from the middle of the room. It goes behind the Front view: drag and
+  resize it until the stage floor and width line up, click **Done**, then drag each fixture over the real one.
+- **Floor plan:** a drawing of the stage from above (or an overhead photo). It goes behind the Top view (and on the 3D
+  floor), so you can trace risers, truss and where everything stands.
+- Photos are kept in `~/Documents/EZ Media Server/Stage Photos`. Show export does not include them.
+
+**⇄ Match video to stage:** makes each fixture show the part of the video that matches where it really is, as seen from
+the audience. A sweep across the picture then sweeps across your real rig. Choose *Spread the picture over the rig*
+(best for pixel bars and lights) or *Picture covers the whole stage*. You can undo it from the Stage panel.
+
+**3D view:** drag to orbit, scroll to zoom, right-drag to pan, or use **Front / Side / Top**. Pixel bars glow pixel by
+pixel, pars throw coloured beams (adjust **Haze**), and matrices and LED walls show the video. Use **▣ 3D only** for a big
+3D view. On the Show tab, the preview has a **Video | Stage** switch so you can watch the stage while you run the service.
 
 ## 4. Run the show (Show tab)
 

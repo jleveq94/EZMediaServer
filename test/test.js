@@ -18,6 +18,68 @@ async function test(name, fn) {
 (async () => {
   const M = await import(pathToFileURL(path.join(__dirname, '../public/js/mapper.js')).href);
 
+  console.log('Stage designer');
+  const S = await import(pathToFileURL(path.join(__dirname, '../public/js/stage.js')).href);
+  const stage = { width: 12, depth: 8 };
+  const near = (a, b, eps = 0.002) => assert(Math.abs(a - b) <= eps, `${a} != ${b}`);
+  await test('unplaced fixtures sit where they are on the video', () => {
+    const bar = { id: 'b', type: 'bar', x1: 0.25, y1: 1, x2: 0.25, y2: 0, z: 0.3 };
+    const p = S.placeOf(bar, stage);
+    near(p.x1, -3); near(p.y1, 0); near(p.y2, 6.75); near(p.z1, 0.3);
+    const light = { id: 'l', type: 'light', x: 0.5, y: 0.5, aim: 'down' };
+    const q = S.placeOf(light, stage);
+    near(q.x, 0); near(q.y, 3.375); assert.strictEqual(q.tilt, S.AIM_PRESETS.down.tilt);
+  });
+  await test('matching to the whole stage keeps the mapping of unmoved fixtures', () => {
+    const fx = [
+      { id: 'b', type: 'bar', x1: 0.2, y1: 0.9, x2: 0.3, y2: 0.1 },
+      { id: 'l', type: 'light', x: 0.7, y: 0.2 },
+      { id: 'm', type: 'matrix', x: 0.1, y: 0.2, w: 0.3, h: 0.4, cols: 4, rows: 4 },
+    ];
+    const copy = JSON.parse(JSON.stringify(fx));
+    S.matchMappingToStage(fx, stage, 'stage');
+    for (const k of ['x1', 'y1', 'x2', 'y2']) near(fx[0][k], copy[0][k]);
+    near(fx[1].x, 0.7); near(fx[1].y, 0.2);
+    for (const k of ['x', 'y', 'w', 'h']) near(fx[2][k], copy[2][k]);
+    assert(fx.every((f) => f.place), 'fixtures are placed afterwards');
+  });
+  await test('matching to the rig spreads the picture over the fixtures, left to right as seen from the audience', () => {
+    const fx = [
+      { id: 'a', type: 'light', x: 0, y: 0, place: { x: -2, y: 3, z: 2, pan: 0, tilt: 0 } },
+      { id: 'b', type: 'light', x: 0, y: 0, place: { x: 2, y: 3, z: 4, pan: 0, tilt: 0 } },
+      { id: 'c', type: 'bar', x1: 0, y1: 0, x2: 0, y2: 0, place: { x1: 0, y1: 1, z1: 1, x2: 0, y2: 2, z2: 1 } },
+    ];
+    S.matchMappingToStage(fx, stage, 'rig');
+    assert(fx[0].x < 0.1 && fx[1].x > 0.9, 'outer lights at the picture edges');
+    near(fx[2].x1, 0.5);
+    assert(fx[2].y1 > fx[2].y2, 'pixel 1 (lower end) is lower in the picture');
+    assert(fx[0].y < 0.15, 'the highest fixtures sample the top of the picture');
+  });
+  await test('risers raise the floor and lights snap to the nearest truss', () => {
+    const objs = [S.newScenery('riser', { x: 0, z: 3 }), S.newScenery('truss', { x: 0, z: 2 })];
+    near(S.floorHeightAt(objs, 0.5, 3.2), objs[0].h);
+    near(S.floorHeightAt(objs, 5, 3.2), 0);
+    const t = S.nearestTruss(objs, 1, 2.2, 0.5);
+    assert(t && t.truss === objs[1]); near(t.x, 1); near(t.z, 2);
+    assert.strictEqual(S.nearestTruss(objs, 1, 3, 0.5), null);
+  });
+  await test('stage photos upload and download', async () => {
+    const { startServer } = require('../server');
+    const os = require('os');
+    const srv = await startServer({ port: 0, dataDir: os.tmpdir() + '/ez-test-photo', mediaDir: os.tmpdir() + '/ez-test-photo/media' });
+    try {
+      const body = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]);
+      const up = await (await fetch(`http://127.0.0.1:${srv.port}/api/stage-photo?name=my%20stage.jpg`, { method: 'POST', body })).json();
+      assert(up.ok && /^my stage-.*\.jpg$/.test(up.file), JSON.stringify(up));
+      const got = Buffer.from(await (await fetch(`http://127.0.0.1:${srv.port}/stage-photos/${encodeURIComponent(up.file)}`)).arrayBuffer());
+      assert(got.equals(body));
+      const bad = await fetch(`http://127.0.0.1:${srv.port}/api/stage-photo?name=evil.html`, { method: 'POST', body });
+      assert.strictEqual(bad.status, 400);
+      const trav = await fetch(`http://127.0.0.1:${srv.port}/stage-photos/..%2Fshow.json`);
+      assert.notStrictEqual(trav.status, 200);
+    } finally { srv.close(); }
+  });
+
   console.log('Updates');
   await test('compares version numbers', () => {
     const { compareVersions } = require('../server.js');
