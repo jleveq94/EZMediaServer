@@ -50,6 +50,29 @@ jobs:
         run: EZ_SMOKE_TEST=1 "dist/mac-arm64/EZ Media Server.app/Contents/MacOS/EZ Media Server"
         timeout-minutes: 3
 
+      - name: Write release notes (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          # this version's section of CHANGELOG.md, then the install steps
+          awk -v tag="## ${GITHUB_REF_NAME}" '
+            $0 == tag { on = 1; next }
+            on && /^## / { exit }
+            on { print }
+          ' CHANGELOG.md > release-notes.md
+          if [ ! -s release-notes.md ]; then echo "See CHANGELOG.md for what changed." > release-notes.md; fi
+          cat >> release-notes.md <<'NOTES'
+
+          ---
+          ## Install or update on an Apple Silicon Mac
+          1. Download **EZ-Media-Server-mac-arm64.dmg**, open it and drag **EZ Media Server** into Applications (choose **Replace** when updating).
+          2. First launch: macOS blocks apps without a paid Apple developer signature. Open the app once, then go to
+             **System Settings → Privacy & Security** and click **Open Anyway**.
+          3. Allow **Local Network** access (needed to send sACN and Art-Net) and **Camera** access (for capture cards).
+
+          Your show, fixtures and media live in `~/Documents/EZ Media Server` and are kept when you update.
+          NOTES
+          cat release-notes.md
+
       - name: Publish GitHub Release (tags only)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
@@ -59,12 +82,4 @@ jobs:
           files: |
             dist/EZ-Media-Server-mac-arm64.dmg
             dist/EZ-Media-Server-mac-arm64.zip
-          body: |
-            ## Install on an Apple Silicon Mac
-            1. Download **EZ-Media-Server-mac-arm64.dmg**, open it and drag **EZ Media Server** into Applications.
-            2. First launch: macOS blocks apps without a paid Apple developer signature. Open the app once, then go to
-               **System Settings → Privacy & Security** and click **Open Anyway**.
-            3. Allow **Local Network** access (needed to send sACN) and **Camera** access (for capture cards).
-
-            Your show and media live in `~/Documents/EZ Media Server` and are kept when you update.
-            To update, download the new .dmg and replace the app in Applications.
+          body_path: release-notes.md

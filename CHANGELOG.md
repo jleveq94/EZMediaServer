@@ -1,0 +1,51 @@
+# What's new in EZ Media Server
+
+Each release's notes are taken from this file when the release is built. Add a `## vX.Y.Z` section before publishing a
+new version on GitHub.
+
+## v1.3.1
+
+**Art-Net output, at the same time as sACN**
+- Every fixture now has a **Send with** setting: **sACN** (the default), **Art-Net**, or **sACN + Art-Net**. Set it in the
+  Add Fixtures wizard or in the fixture's settings.
+- Each universe goes out on the protocol(s) of the fixtures patched into it, so your sACN rig (Netron nodes and so on)
+  and Art-Net-only gear (like the ProChurchLights PixelStix processor) run side by side.
+- Give an Art-Net fixture a **Controller IP** to send straight to its node or processor (most reliable). Without one,
+  Art-Net is broadcast on the lighting network.
+- Standard Art-Net numbering: universe 1 in EZ Media Server goes out as Art-Net 0 (`0:0:0`), the same as LightKey and most
+  consoles. This can be changed in **Settings → Art-Net Output**, which also lists exactly what each universe goes out as
+  and where it is sent.
+- The status bar and the *Universes in use* panel show how many universes go out on sACN and on Art-Net.
+- The README has a step-by-step PixelStix (480CH D mode) setup: 40 pixels per stick, **Fill each universe**
+  (4 sticks per universe at 1, 121, 241, 361), and the matching processor settings.
+
+**Fixes**
+- The *Universes in use* panel no longer shows a stray "null".
+
+Existing shows are unchanged: all fixtures keep sending sACN until you switch one to Art-Net.
+
+## v1.3.0
+
+**Stage Designer** (🎭 Stage View)
+- A top and front drawing of your stage next to the live 3D view. Drag fixtures to where they really hang, in metres or feet.
+- Pixel bars by their two ends (with length, *Stand up*, *Lay flat*, *On the floor*), lights with height and pan/tilt,
+  LED walls with size and angle.
+- Scenery: risers, truss, walls/flats, pillars and labels. Lights dropped on a truss hang from it; floor fixtures step
+  up onto risers.
+- Import a front photo or a floor plan to trace your stage.
+- **⇄ Match video to stage** maps the video onto each fixture by where it really is (with undo).
+- Select several fixtures to spread them evenly or line up their height and depth.
+- Stage size moved from Settings into the Stage View panel.
+
+## v1.1.0
+
+- **Check for Updates** in Settings and the app menu, with a top-bar badge when a new version is out.
+- Add Fixtures: **Fill each universe** packs as many fixtures into a universe as fit, without any of them crossing into
+  the next one.
+
+## v1.0.0
+
+- First release: video, image, live-input and colour-effect clips on layers, pixel mapping to sACN, Add Fixtures wizard
+  with a fixture library, 3D stage visualizer, Output Window for LED walls and projectors, and sACN control input so
+  LightKey can trigger clips and layers.
+- Fixed a crash when quitting while lights were running.
