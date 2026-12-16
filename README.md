@@ -213,6 +213,18 @@ own crossfade, then the layers are mixed together:
   - **＋ Video / Image:** upload MP4/MOV/WebM or images, or drag files onto the clips area (stored in `~/Documents/EZ Media Server/Media`).
   - **＋ Live Input:** cameras and HDMI/SDI capture cards (Blackmagic, Elgato, Magewell…).
   - **＋ Color Effect:** built-in looks with no media needed (wash, breathe, twinkle, rising glow, candle, rainbow…).
+  - **Ramp (BPM)** is a Hog-style tempo effect. Type the song's BPM (or tap it in), press **⟲ Sync** on beat 1, and it
+    stays locked to the song. Settings:
+    - **Wave:** ramp inverse (snap on, fade out), ramp, sine, triangle or step.
+    - **Beats per cycle:** ¼ beat up to 4 bars.
+    - **Size:** how far it goes from Color 1 to Color 2.
+    - **Length:** the part of each cycle the wave runs for.
+    - **Offset:** the phase spread across the rig in degrees.
+    - **Direction:** which way the wave travels.
+    - **Blocks:** groups the picture so each fixture steps together, e.g. 4 blocks across 4 PixelStix with 360° offset
+      gives 0°, 90°, 180°, 270°, like a Hog per-fixture offset.
+
+    Every BPM effect shares one beat clock, and the Speed fader does not change them.
   - **✎** edits a clip (colours, speed, fit, loop, duplicate, delete). Drag to reorder.
 - **Master Intensity**, **Speed**, **Fade to Black** (Esc) and **Blackout** (B).
 
@@ -278,5 +290,5 @@ Third-party: [three.js](https://threejs.org) (MIT) is bundled in `public/vendor/
 
 ## Ideas for later
 
-Art-Net output and input, NDI input, setlists/cue lists, MIDI/OSC control (ProPresenter, Stream Deck), per-layer effects,
+Art-Net input, NDI input, setlists/cue lists, MIDI/OSC control (ProPresenter, Stream Deck), per-layer effects,
 audio-reactive effects, and a signed and notarized build (needs an Apple Developer account).

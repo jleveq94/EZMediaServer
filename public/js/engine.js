@@ -11,7 +11,48 @@ export const GENERATORS = {
   chase:    { label: 'Chase',          colors: 2, desc: 'Bars of color moving across' },
   rise:     { label: 'Rising Glow',    colors: 2, desc: 'Color rising from the bottom' },
   fire:     { label: 'Candle / Fire',  colors: 0, desc: 'Warm flickering flame' },
+  ramp:     { label: 'Ramp (BPM)',     colors: 2, desc: 'Hog-style inverse ramp, locked to the song tempo', bpm: true },
 };
+
+// ---------------- Beat clock ----------------
+// Shared by every BPM effect so they all stay in step. resync() makes "now"
+// the downbeat (press it on beat 1).
+export const beatClock = {
+  anchor: performance.now(),
+  resync(at = performance.now()) { this.anchor = at; },
+  beats(bpm, at = performance.now()) { return ((at - this.anchor) / 1000) * (bpm / 60); },
+};
+
+export const WAVEFORMS = {
+  rampInv:  ['Ramp inverse (snap on, fade out)', (q) => 1 - q],
+  ramp:     ['Ramp (fade up, snap off)', (q) => q],
+  sine:     ['Sine', (q) => (1 - Math.cos(q * Math.PI * 2)) / 2],
+  triangle: ['Triangle', (q) => 1 - Math.abs(q * 2 - 1)],
+  square:   ['Step (on / off)', (q) => (q < 0.5 ? 1 : 0)],
+};
+
+export const RAMP_DIRECTIONS = {
+  lr: 'Left → right', rl: 'Right → left', bt: 'Bottom → top', tb: 'Top → bottom',
+  co: 'Centre → out', oi: 'Outside → in',
+};
+
+export const RAMP_DEFAULTS = { bpm: 120, beats: 1, wave: 'rampInv', size: 100, length: 100, offset: 360, direction: 'lr', blocks: 0 };
+
+// Value (0..1) of a BPM effect for a position x (0..1, already in travel
+// order) at a beat count. Hog-style: Size = amount, Length = part of the
+// cycle the wave runs for, Offset = phase spread in degrees across the rig.
+export function rampValue(clip, x, beats) {
+  const o = { ...RAMP_DEFAULTS, ...clip };
+  const blocks = Math.max(0, Math.round(o.blocks));
+  if (blocks > 1) x = Math.min(blocks - 1, Math.floor(x * blocks)) / blocks;
+  else if (blocks === 1) x = 0;
+  const cycle = beats / Math.max(1 / 16, o.beats) - x * (o.offset / 360);
+  const p = cycle - Math.floor(cycle);
+  const len = Math.max(0.01, Math.min(1, o.length / 100));
+  if (p >= len) return 0;
+  const fn = (WAVEFORMS[o.wave] || WAVEFORMS.rampInv)[1];
+  return Math.max(0, Math.min(1, fn(p / len))) * Math.max(0, Math.min(1, o.size / 100));
+}
 
 function hexToRgb(hex) {
   const m = /^#?([0-9a-f]{6})$/i.exec(hex || '');
@@ -175,6 +216,27 @@ class GeneratorSource {
         const g = ctx.createLinearGradient(0, y - h * 0.5, 0, y + h * 0.5);
         g.addColorStop(0, css(c2, 0)); g.addColorStop(0.5, css(c2, 1)); g.addColorStop(1, css(c2, 0));
         ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+        break;
+      }
+      case 'ramp': {
+        const o = { ...RAMP_DEFAULTS, ...this.clip };
+        const beats = this.still ? 0.3 : beatClock.beats(o.bpm);
+        const vertical = o.direction === 'bt' || o.direction === 'tb';
+        const n = 192, len = vertical ? h : w;
+        for (let i = 0; i < n; i++) {
+          const u = (i + 0.5) / n;
+          let x;
+          switch (o.direction) {
+            case 'rl': x = 1 - u; break;
+            case 'bt': x = 1 - u; break;       // canvas y grows downward
+            case 'co': x = Math.abs(u * 2 - 1); break;
+            case 'oi': x = 1 - Math.abs(u * 2 - 1); break;
+            default: x = u;
+          }
+          ctx.fillStyle = css(mix(c1, c2, rampValue(o, x, beats)));
+          const a = Math.floor((i / n) * len), b = Math.ceil(((i + 1) / n) * len);
+          if (vertical) ctx.fillRect(0, a, w, b - a); else ctx.fillRect(a, 0, b - a, h);
+        }
         break;
       }
       case 'fire': {
@@ -373,6 +435,8 @@ export class Engine {
 export function generatorThumbnail(clip, w = 160, h = 90) {
   const c = document.createElement('canvas');
   c.width = w; c.height = h;
-  new GeneratorSource(clip).draw(c.getContext('2d'), w, h, 2);
+  const src = new GeneratorSource(clip);
+  src.still = true;
+  src.draw(c.getContext('2d'), w, h, 2);
   return c.toDataURL();
 }

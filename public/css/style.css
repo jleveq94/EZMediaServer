@@ -212,3 +212,9 @@ button.on { border-color: #ffcf4a; color: #ffcf4a; }
   .stage-layout.split .designer-pane, .stage-layout.split .stage-wrap { height: 60vh; }
   .stage-layout.split .stage-side { grid-column: 1 / -1; }
 }
+.bpm-row { display: flex; gap: 8px; align-items: flex-end; }
+.bpm-row label { flex: 1; }
+.bpm-row button { margin-bottom: 8px; }
+.slider-row { display: flex; align-items: center; gap: 8px; }
+.slider-row input { flex: 1; }
+.slider-row .val { min-width: 44px; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }

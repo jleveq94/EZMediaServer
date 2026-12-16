@@ -190,6 +190,29 @@ async function test(name, fn) {
     assert.strictEqual(C.CONTROL_CHANNEL_COUNT, 11);
   });
 
+  console.log('BPM effects');
+  const E = await import(pathToFileURL(path.join(__dirname, '../public/js/engine.js')).href);
+  await test('inverse ramp snaps on at the beat and fades out', () => {
+    const c = { offset: 0 };
+    assert.strictEqual(E.rampValue(c, 0, 0), 1);
+    assert.ok(Math.abs(E.rampValue(c, 0, 0.25) - 0.75) < 1e-9);
+    assert.ok(Math.abs(E.rampValue(c, 0, 1.25) - 0.75) < 1e-9);      // repeats every beat
+    assert.ok(Math.abs(E.rampValue({ ...c, beats: 4 }, 0, 1) - 0.75) < 1e-9); // 1 bar cycle
+    assert.ok(Math.abs(E.rampValue({ ...c, size: 50 }, 0, 0) - 0.5) < 1e-9);
+    assert.strictEqual(E.rampValue({ ...c, length: 50 }, 0, 0.6), 0);  // off for the rest of the cycle
+    assert.ok(Math.abs(E.rampValue({ ...c, length: 50 }, 0, 0.25) - 0.5) < 1e-9);
+  });
+  await test('offset and blocks spread the phase like Hog', () => {
+    const c = { offset: 360, blocks: 4 };
+    // 4 blocks across 360° = 0°, 90°, 180°, 270°: each block hits a quarter beat later
+    assert.strictEqual(E.rampValue(c, 0.1, 0), 1);
+    assert.strictEqual(E.rampValue(c, 0.3, 0.25), 1);
+    assert.strictEqual(E.rampValue(c, 0.6, 0.5), 1);
+    assert.strictEqual(E.rampValue(c, 0.9, 0.75), 1);
+    assert.ok(Math.abs(E.rampValue(c, 0.3, 0) - 0.25) < 1e-9);
+    assert.strictEqual(E.rampValue({ offset: 0, blocks: 4 }, 0.9, 0), 1); // 0° = all together
+  });
+
   console.log('sACN');
   await test('builds a valid E1.31 data packet', () => {
     const s = new SacnSender();

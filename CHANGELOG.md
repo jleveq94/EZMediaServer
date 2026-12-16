@@ -3,6 +3,20 @@
 Each release's notes are taken from this file when the release is built. Add a `## vX.Y.Z` section before publishing a
 new version on GitHub.
 
+## v1.4.0
+
+**Ramp (BPM): a Hog-style tempo effect**
+- New colour effect under **＋ Color Effect → Ramp (BPM)**: the inverse ramp from the Hog (snap on, fade out), plus ramp,
+  sine, triangle and step waves.
+- Type the song's **BPM** or tap it in with **Tap**, and press **⟲ Sync** on beat 1 to line it up. All BPM effects share
+  one beat clock, so several of them stay in step.
+- Hog-style parameters: **Size**, **Length**, **Offset** (spread across the rig in degrees), **Beats per cycle**
+  (¼ beat to 4 bars), **Direction** (left/right, up/down, centre out, outside in) and **Blocks**, so each stick or
+  fixture can take its own step.
+
+This release also includes everything from v1.3.1, which was never built: **Art-Net output alongside sACN**, set per
+fixture with **Send with**, for gear like the PixelStix processor.
+
 ## v1.3.1
 
 **Art-Net output, at the same time as sACN**

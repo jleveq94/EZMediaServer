@@ -1,5 +1,5 @@
 // EZ Media Server – control page
-import { Engine, GENERATORS, generatorThumbnail } from './engine.js';
+import { Engine, GENERATORS, generatorThumbnail, beatClock, WAVEFORMS, RAMP_DIRECTIONS, RAMP_DEFAULTS } from './engine.js';
 import { CHANNEL_TYPES, computePatch, buildDmx, packUniverses, fixtureCells, cellCount, parseChannels, isDmx } from './mapper.js';
 import { KINDS, BUILTIN_PROFILES, POSITIONS } from './library.js';
 import { Visualizer, AIM_LABELS } from './visualizer.js';
@@ -1105,14 +1105,58 @@ async function addGenerator() {
   const presets = {
     wash: ['#1a2cff', '#7a1cff'], solid: ['#ff8a1c', '#000000'], gradient: ['#ff3c00', '#ffb000'], rainbow: ['#000', '#000'],
     pulse: ['#2050ff', '#000'], twinkle: ['#050a30', '#ffffff'], chase: ['#000000', '#ffffff'], rise: ['#12002e', '#ff2080'], fire: ['#000', '#000'],
+    ramp: ['#000000', '#ff3000'],
   };
   for (const [key, g] of Object.entries(GENERATORS)) {
-    const clip = { id: uid(), type: 'generator', name: g.label, generator: key, color1: presets[key][0], color2: presets[key][1], rate: 1 };
+    const clip = { id: uid(), type: 'generator', name: g.label, generator: key, color1: presets[key][0], color2: presets[key][1], rate: 1, ...(g.bpm ? RAMP_DEFAULTS : {}) };
     grid.append(h('button', {
       type: 'button', onclick: () => { addClipToDeck(clip); closeDialog(); editClip(clip); },
     }, h('img', { src: generatorThumbnail(clip) }), h('span', {}, g.label), h('small', {}, g.desc)));
   }
   await openDialog('Add Color Effect', grid, [{ label: 'Cancel', value: null }]);
+}
+
+// Settings for BPM effects (Hog-style ramp): tempo, tap, sync, wave, size,
+// length, offset, direction and blocks.
+function bpmControls(clip, body, field, update) {
+  for (const [k, v] of Object.entries(RAMP_DEFAULTS)) if (clip[k] === undefined) clip[k] = v;
+  const num = (key, min, max, step) => h('input', { type: 'number', min, max, step, value: clip[key], oninput: (e) => {
+    const n = Number(e.target.value); if (Number.isFinite(n) && e.target.value !== '') { clip[key] = Math.min(max, Math.max(min, n)); update(); }
+  } });
+  const slider = (key, min, max, step, unit) => {
+    const out = h('span', { class: 'val' }, clip[key] + unit);
+    return h('span', { class: 'slider-row' }, h('input', { type: 'range', min, max, step, value: clip[key], oninput: (e) => {
+      clip[key] = Number(e.target.value); out.textContent = clip[key] + unit; update();
+    } }), out);
+  };
+  const select = (key, options) => h('select', { onchange: (e) => { clip[key] = isNaN(e.target.value) ? e.target.value : Number(e.target.value); update(); } },
+    options.map(([v, l]) => h('option', { value: v, selected: String(clip[key]) === String(v) }, l)));
+
+  const bpmInput = num('bpm', 20, 300, 0.1);
+  let taps = [];
+  const tap = h('button', { type: 'button', onclick: () => {
+    const now = performance.now();
+    if (taps.length && now - taps[taps.length - 1] > 2000) taps = [];
+    taps.push(now); taps = taps.slice(-8);
+    beatClock.resync(now);
+    if (taps.length >= 2) {
+      const bpm = Math.round((60000 * (taps.length - 1)) / (now - taps[0]) * 10) / 10;
+      clip.bpm = Math.min(300, Math.max(20, bpm)); bpmInput.value = clip.bpm; update();
+    }
+  } }, 'Tap');
+  const sync = h('button', { type: 'button', title: 'Press on beat 1 to line every BPM effect up with the song', onclick: () => { beatClock.resync(); toast('Synced to the beat'); } }, '⟲ Sync');
+
+  body.append(
+    h('div', { class: 'full bpm-row' }, field('BPM', bpmInput), tap, sync),
+    field('Beats per cycle', select('beats', [[0.25, '¼ beat'], [0.5, '½ beat'], [1, '1 beat'], [2, '2 beats'], [4, '4 beats (1 bar)'], [8, '8 beats (2 bars)'], [16, '16 beats (4 bars)']])),
+    field('Wave', select('wave', Object.entries(WAVEFORMS).map(([k, [l]]) => [k, l]))),
+    h('div', { class: 'full' }, field('Size (how far it goes from Color 1 to Color 2)', slider('size', 0, 100, 1, '%'))),
+    h('div', { class: 'full' }, field('Length (part of each cycle the wave runs for)', slider('length', 5, 100, 5, '%'))),
+    h('div', { class: 'full' }, field('Offset (spread across the rig, 0° = all together, 360° = one full wave)', slider('offset', 0, 720, 15, '°'))),
+    field('Direction', select('direction', Object.entries(RAMP_DIRECTIONS))),
+    field('Blocks', select('blocks', [[0, 'Smooth (every pixel)'], ...[2, 3, 4, 5, 6, 8, 10, 12, 16, 20, 24, 32].map((n) => [n, `${n} blocks`])])),
+    h('p', { class: 'hint full' }, 'Type the song\'s BPM, or tap Tap on the beat. Press ⟲ Sync on beat 1 to line it up. All BPM effects share one beat clock, so they stay in step. Blocks makes groups of the picture move together, e.g. 4 blocks across 4 sticks gives each stick its own step, like Hog\'s per-fixture offset. The Speed fader does not change BPM effects.'),
+  );
 }
 
 function editClip(clip) {
@@ -1127,7 +1171,8 @@ function editClip(clip) {
     const ncol = GENERATORS[clip.generator]?.colors ?? 2;
     if (ncol >= 1) body.append(field(ncol === 2 ? 'Color 1' : 'Color', h('input', { type: 'color', value: clip.color1, oninput: (e) => { clip.color1 = e.target.value; update(); } })));
     if (ncol >= 2) body.append(field('Color 2', h('input', { type: 'color', value: clip.color2, oninput: (e) => { clip.color2 = e.target.value; update(); } })));
-    body.append(h('div', { class: 'full' }, field('Effect speed', h('input', { type: 'range', min: 0.1, max: 4, step: 0.1, value: clip.rate ?? 1, oninput: (e) => { clip.rate = Number(e.target.value); update(); } }))));
+    if (GENERATORS[clip.generator]?.bpm) bpmControls(clip, body, field, update);
+    else body.append(h('div', { class: 'full' }, field('Effect speed', h('input', { type: 'range', min: 0.1, max: 4, step: 0.1, value: clip.rate ?? 1, oninput: (e) => { clip.rate = Number(e.target.value); update(); } }))));
   } else {
     body.append(field('Fit to output', h('select', { onchange: (e) => { clip.fit = e.target.value; update(); } },
       [['cover', 'Fill (crop edges)'], ['contain', 'Fit (show all, black bars)'], ['stretch', 'Stretch']].map(([v, l]) => h('option', { value: v, selected: clip.fit === v }, l)))));
