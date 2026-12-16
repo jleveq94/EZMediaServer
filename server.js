@@ -63,7 +63,9 @@ function startServer(opts = {}) {
     if (!r.ok) throw new Error(r.status === 404 ? 'No releases published yet' : `GitHub answered ${r.status}`);
     const rel = await r.json();
     const latest = String(rel.tag_name || '').replace(/^v/, '');
-    const dmg = (rel.assets || []).find((a) => /\.dmg$/i.test(a.name));
+    // the download for this Mac: Apple Silicon (arm64) or Intel (x64)
+    const dmgs = (rel.assets || []).filter((a) => /\.dmg$/i.test(a.name));
+    const dmg = dmgs.find((a) => a.name.includes(`-${process.arch}.`)) || dmgs.find((a) => a.name.includes('-arm64.')) || dmgs[0];
     const data = {
       current, latest, newer: compareVersions(latest, current) > 0,
       page: rel.html_url, download: dmg ? dmg.browser_download_url : rel.html_url,

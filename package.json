@@ -8,6 +8,7 @@
     "app": "electron .",
     "test": "node test/test.js",
     "dist:mac": "electron-builder --mac --arm64 --publish never",
+    "dist:mac-intel": "electron-builder --mac --x64 --publish never",
     "dist:mac-universal": "electron-builder --mac --universal --publish never",
     "dist:win": "electron-builder --win --x64 --publish never"
   },

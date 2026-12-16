@@ -5,7 +5,7 @@ Play worship backgrounds, video files, colour effects or a live camera feed, and
 pixel-maps the picture onto your pixel bars (like ProChurchLights Pixel Stix), pars/washes and LED matrices over **sACN (E1.31)**.
 It also feeds your **LED wall / projector** through a full-screen output, and shows everything in a **3D stage visualizer**.
 
-- **A real Mac app** for Apple Silicon (Mac mini, MacBook, iMac) that runs happily alongside **LightKey**.
+- **A real Mac app** for Apple Silicon and Intel Macs (Mac mini, MacBook, iMac) that runs happily alongside **LightKey**.
 - **Add fixtures in a few clicks**: pick what it is, how many, and where it hangs. The app works out the DMX addresses.
 - **See it before Sunday**: the 3D Stage View shows your stage with every fixture lit by the media.
 - **Layers**: e.g. a background on the LED wall while the pixel sticks run their own look.
@@ -17,8 +17,12 @@ It also feeds your **LED wall / projector** through a full-screen output, and sh
 ## Install on your Mac
 
 ### Option A – download the app (easiest)
-1. Download the latest version: **[EZ-Media-Server-mac-arm64.dmg](https://github.com/jleveq94/EZMediaServer/releases/latest/download/EZ-Media-Server-mac-arm64.dmg)**.
-   This link always points to the newest release (all releases: <https://github.com/jleveq94/EZMediaServer/releases>).
+1. Download the latest version for your Mac:
+   - Apple Silicon (M1, M2, M3, M4…): **[EZ-Media-Server-mac-arm64.dmg](https://github.com/jleveq94/EZMediaServer/releases/latest/download/EZ-Media-Server-mac-arm64.dmg)**
+   - Intel (macOS 12 Monterey or newer): **[EZ-Media-Server-mac-x64.dmg](https://github.com/jleveq94/EZMediaServer/releases/latest/download/EZ-Media-Server-mac-x64.dmg)**
+
+   Not sure which? Apple menu → **About This Mac**: "Chip: Apple…" is Apple Silicon, "Processor: Intel…" is Intel.
+   These links always point to the newest release (all releases: <https://github.com/jleveq94/EZMediaServer/releases>).
 2. Open the `.dmg` and drag **EZ Media Server** into **Applications**.
 3. First launch: the app isn't signed with a paid Apple developer certificate, so macOS will block it the first time.
    Open it once, then go to **System Settings → Privacy & Security**, scroll down and click **Open Anyway**.

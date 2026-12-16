@@ -3,6 +3,13 @@
 Each release's notes are taken from this file when the release is built. Add a `## vX.Y.Z` section before publishing a
 new version on GitHub.
 
+## v1.4.1
+
+**Intel Mac version**
+- EZ Media Server now also comes as an Intel Mac app: **EZ-Media-Server-mac-x64.dmg** (macOS 12 Monterey or newer).
+  The Apple Silicon download is unchanged.
+- **Check for Updates** offers the download that matches your Mac.
+
 ## v1.4.0
 
 **Ramp (BPM): a Hog-style tempo effect**

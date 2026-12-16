@@ -3,7 +3,8 @@ name: Build Mac app
 # Every push builds and launch-tests the app (download it from the run's Artifacts).
 # Pushing a version tag such as v1.0.1 also publishes a GitHub Release, which becomes the
 # permanent download link:
-#   https://github.com/jleveq94/EZMediaServer/releases/latest/download/EZ-Media-Server-mac-arm64.dmg
+#   https://github.com/jleveq94/EZMediaServer/releases/latest/download/EZ-Media-Server-mac-arm64.dmg  (Apple Silicon)
+#   https://github.com/jleveq94/EZMediaServer/releases/latest/download/EZ-Media-Server-mac-x64.dmg    (Intel)
 
 on:
   push:
@@ -17,7 +18,7 @@ permissions:
 jobs:
   mac:
     # Built on an Intel Mac runner (Apple Silicon runners were stuck without free machines for hours).
-    # The app it makes is still Apple Silicon (arm64) only.
+    # It makes two apps: Apple Silicon (arm64) and Intel (x64).
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v5
@@ -39,24 +40,33 @@ jobs:
       - name: Build EZ Media Server.app (Apple Silicon)
         run: npm run dist:mac
 
-      - name: Upload app
+      - name: Build EZ Media Server.app (Intel)
+        run: npm run dist:mac-intel
+
+      - name: Check each app is built for the right Mac
+        run: |
+          check() { archs=$(lipo -archs "$1/EZ Media Server.app/Contents/MacOS/EZ Media Server"); echo "$1: $archs"; [ "$archs" = "$2" ]; }
+          check dist/mac-arm64 arm64
+          check dist/mac x86_64
+          ls -l dist/*.dmg dist/*.zip
+
+      - name: Upload apps
         uses: actions/upload-artifact@v4
         with:
-          name: EZ-Media-Server-mac-arm64
+          name: EZ-Media-Server-mac
           path: |
             dist/*.dmg
             dist/*.zip
           if-no-files-found: error
 
-      - name: Check the app is built for Apple Silicon
-        run: |
-          app="dist/mac-arm64/EZ Media Server.app/Contents/MacOS/EZ Media Server"
-          archs=$(lipo -archs "$app"); echo "Architectures: $archs"
-          [ "$archs" = "arm64" ]
-
-      - name: Launch test (start the built app, check it works, quit; Apple Silicon runners only)
+      - name: Launch test, Apple Silicon app (Apple Silicon runners only)
         if: runner.arch == 'ARM64'
         run: EZ_SMOKE_TEST=1 "dist/mac-arm64/EZ Media Server.app/Contents/MacOS/EZ Media Server"
+        timeout-minutes: 3
+
+      - name: Launch test, Intel app (Intel runners only)
+        if: runner.arch == 'X64'
+        run: EZ_SMOKE_TEST=1 "dist/mac/EZ Media Server.app/Contents/MacOS/EZ Media Server"
         timeout-minutes: 3
 
       - name: Write release notes (tags only)
@@ -72,8 +82,10 @@ jobs:
           cat >> release-notes.md <<'NOTES'
 
           ---
-          ## Install or update on an Apple Silicon Mac
-          1. Download **EZ-Media-Server-mac-arm64.dmg**, open it and drag **EZ Media Server** into Applications (choose **Replace** when updating).
+          ## Install or update
+          1. Download the version for your Mac: **EZ-Media-Server-mac-arm64.dmg** for Apple Silicon (M1, M2, M3, M4…)
+             or **EZ-Media-Server-mac-x64.dmg** for Intel Macs (macOS 12 Monterey or newer). Not sure? Apple menu →
+             **About This Mac**: "Chip: Apple…" means Apple Silicon, "Processor: Intel…" means Intel. Open the .dmg and drag **EZ Media Server** into Applications (choose **Replace** when updating).
           2. First launch: macOS blocks apps without a paid Apple developer signature. Open the app once, then go to
              **System Settings → Privacy & Security** and click **Open Anyway**.
           3. Allow **Local Network** access (needed to send sACN and Art-Net) and **Camera** access (for capture cards).
@@ -91,4 +103,6 @@ jobs:
           files: |
             dist/EZ-Media-Server-mac-arm64.dmg
             dist/EZ-Media-Server-mac-arm64.zip
+            dist/EZ-Media-Server-mac-x64.dmg
+            dist/EZ-Media-Server-mac-x64.zip
           body_path: release-notes.md
