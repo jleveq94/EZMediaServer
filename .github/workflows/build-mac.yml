@@ -1,27 +1,68 @@
 name: Build Mac app
 
 # Every push builds and launch-tests the app (download it from the run's Artifacts).
-# Pushing a version tag such as v1.0.1 also publishes a GitHub Release, which becomes the
-# permanent download link:
+# Publishing a release with a version tag such as v1.0.1 attaches the apps to that release, which
+# becomes the permanent download link:
 #   https://github.com/jleveq94/EZMediaServer/releases/latest/download/EZ-Media-Server-mac-arm64.dmg  (Apple Silicon)
 #   https://github.com/jleveq94/EZMediaServer/releases/latest/download/EZ-Media-Server-mac-x64.dmg    (Intel)
+#
+# GitHub's Mac runners are sometimes full for hours, so the same build is queued on several kinds
+# of Mac at once (Intel and Apple Silicon). Whichever Mac starts first builds both apps and publishes
+# them; the others see the release is already complete and stop. Labels GitHub no longer offers
+# simply fail without affecting the others.
+#
+# A push to a branch also finishes a release that is still missing its apps: if the newest version in
+# CHANGELOG.md has a published release without all four files, the push build attaches them.
+# "Run workflow" (workflow_dispatch) can do the same for any tag.
 
 on:
   push:
     branches: ['**']
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to (re)publish the apps to, e.g. v1.4.1 (leave empty to only build)'
+        required: false
+        default: ''
 
 permissions:
   contents: write
 
 jobs:
   mac:
-    # Built on an Intel Mac runner (Apple Silicon runners were stuck without free machines for hours).
-    # It makes two apps: Apple Silicon (arm64) and Intel (x64).
-    runs-on: macos-15-intel
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15-intel, macos-15, macos-26, macos-26-intel]
+    runs-on: ${{ matrix.runner }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      FILES: dist/EZ-Media-Server-mac-arm64.dmg dist/EZ-Media-Server-mac-arm64.zip dist/EZ-Media-Server-mac-x64.dmg dist/EZ-Media-Server-mac-x64.zip
     steps:
       - uses: actions/checkout@v5
+
+      - name: Which release (if any) this build publishes to
+        id: rel
+        run: |
+          tag=""
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then tag="$GITHUB_REF_NAME"
+          elif [ -n "${{ github.event.inputs.tag }}" ]; then tag="${{ github.event.inputs.tag }}"
+          else
+            # branch push: finish the newest CHANGELOG version's release if it is published but missing apps
+            newest=$(grep -m1 -oE '^## v[0-9]+\.[0-9]+\.[0-9]+' CHANGELOG.md | sed 's/^## //')
+            if [ -n "$newest" ] && gh release view "$newest" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then tag="$newest"; fi
+          fi
+          have=0
+          if [ -n "$tag" ]; then
+            have=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '[.assets[].name | select(test("^EZ-Media-Server-mac-(arm64|x64)\\.(dmg|zip)$"))] | length' 2>/dev/null || echo 0)
+          fi
+          echo "tag=$tag  apps already attached: $have/4"
+          if [ -n "$tag" ] && [ "$have" -ge 4 ] && [[ "$GITHUB_REF" != refs/tags/v* ]]; then
+            echo "Release $tag already has all its apps."; tag=""
+          fi
+          if [[ "$GITHUB_REF" == refs/tags/v* ]] && [ "$have" -ge 4 ]; then echo "done=true" >> "$GITHUB_OUTPUT"; fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-node@v5
         with:
@@ -33,47 +74,52 @@ jobs:
       - name: Tests
         run: npm test
 
-      - name: Use the tag as the app version (tags only)
-        if: startsWith(github.ref, 'refs/tags/v')
-        run: npm version "${GITHUB_REF_NAME#v}" --no-git-tag-version --allow-same-version
+      - name: Use the release tag as the app version
+        if: steps.rel.outputs.tag != ''
+        run: |
+          tag="${{ steps.rel.outputs.tag }}"
+          npm version "${tag#v}" --no-git-tag-version --allow-same-version
 
       - name: Build EZ Media Server.app (Apple Silicon)
+        if: steps.rel.outputs.done != 'true'
         run: npm run dist:mac
 
       - name: Build EZ Media Server.app (Intel)
+        if: steps.rel.outputs.done != 'true'
         run: npm run dist:mac-intel
 
       - name: Check each app is built for the right Mac
+        if: steps.rel.outputs.done != 'true'
         run: |
           check() { archs=$(lipo -archs "$1/EZ Media Server.app/Contents/MacOS/EZ Media Server"); echo "$1: $archs"; [ "$archs" = "$2" ]; }
           check dist/mac-arm64 arm64
           check dist/mac x86_64
-          ls -l dist/*.dmg dist/*.zip
+          ls -l $FILES
+
+      - name: Launch test (the app that matches this Mac)
+        if: steps.rel.outputs.done != 'true'
+        timeout-minutes: 3
+        run: |
+          if [ "$(uname -m)" = "arm64" ]; then app="dist/mac-arm64"; else app="dist/mac"; fi
+          EZ_SMOKE_TEST=1 "$app/EZ Media Server.app/Contents/MacOS/EZ Media Server"
 
       - name: Upload apps
+        if: steps.rel.outputs.done != 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: EZ-Media-Server-mac
+          name: EZ-Media-Server-mac-${{ matrix.runner }}
           path: |
             dist/*.dmg
             dist/*.zip
           if-no-files-found: error
 
-      - name: Launch test, Apple Silicon app (Apple Silicon runners only)
-        if: runner.arch == 'ARM64'
-        run: EZ_SMOKE_TEST=1 "dist/mac-arm64/EZ Media Server.app/Contents/MacOS/EZ Media Server"
-        timeout-minutes: 3
-
-      - name: Launch test, Intel app (Intel runners only)
-        if: runner.arch == 'X64'
-        run: EZ_SMOKE_TEST=1 "dist/mac/EZ Media Server.app/Contents/MacOS/EZ Media Server"
-        timeout-minutes: 3
-
-      - name: Write release notes (tags only)
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Write release notes
+        if: steps.rel.outputs.tag != '' && steps.rel.outputs.done != 'true'
+        env:
+          TAG: ${{ steps.rel.outputs.tag }}
         run: |
           # this version's section of CHANGELOG.md, then the install steps
-          awk -v tag="## ${GITHUB_REF_NAME}" '
+          awk -v tag="## ${TAG}" '
             $0 == tag { on = 1; next }
             on && /^## / { exit }
             on { print }
@@ -94,15 +140,18 @@ jobs:
           NOTES
           cat release-notes.md
 
-      - name: Publish GitHub Release (tags only)
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          name: EZ Media Server ${{ github.ref_name }}
-          make_latest: true
-          files: |
-            dist/EZ-Media-Server-mac-arm64.dmg
-            dist/EZ-Media-Server-mac-arm64.zip
-            dist/EZ-Media-Server-mac-x64.dmg
-            dist/EZ-Media-Server-mac-x64.zip
-          body_path: release-notes.md
+      - name: Publish to the GitHub Release
+        if: steps.rel.outputs.tag != '' && steps.rel.outputs.done != 'true'
+        env:
+          TAG: ${{ steps.rel.outputs.tag }}
+        run: |
+          R="--repo $GITHUB_REPOSITORY"
+          if ! gh release view "$TAG" $R >/dev/null 2>&1; then
+            gh release create "$TAG" $R --title "EZ Media Server $TAG" --notes-file release-notes.md --latest
+          fi
+          # another Mac may have finished first
+          have=$(gh release view "$TAG" $R --json assets --jq '[.assets[].name | select(test("^EZ-Media-Server-mac-(arm64|x64)\\.(dmg|zip)$"))] | length')
+          if [ "$have" -ge 4 ] && [[ "$GITHUB_REF" == refs/tags/v* ]]; then echo "Already published by another Mac."; exit 0; fi
+          gh release edit "$TAG" $R --title "EZ Media Server $TAG" --notes-file release-notes.md
+          gh release upload "$TAG" $R --clobber $FILES
+          gh release view "$TAG" $R --json assets --jq '.assets[].name'
