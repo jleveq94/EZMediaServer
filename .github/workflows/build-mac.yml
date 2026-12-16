@@ -16,7 +16,9 @@ permissions:
 
 jobs:
   mac:
-    runs-on: macos-15   # Apple Silicon runner (macos-latest/macos-26 was stuck without free runners)
+    # Built on an Intel Mac runner (Apple Silicon runners were stuck without free machines for hours).
+    # The app it makes is still Apple Silicon (arm64) only.
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v5
 
@@ -46,7 +48,14 @@ jobs:
             dist/*.zip
           if-no-files-found: error
 
-      - name: Launch test (start the built app, check it works, quit)
+      - name: Check the app is built for Apple Silicon
+        run: |
+          app="dist/mac-arm64/EZ Media Server.app/Contents/MacOS/EZ Media Server"
+          archs=$(lipo -archs "$app"); echo "Architectures: $archs"
+          [ "$archs" = "arm64" ]
+
+      - name: Launch test (start the built app, check it works, quit; Apple Silicon runners only)
+        if: runner.arch == 'ARM64'
         run: EZ_SMOKE_TEST=1 "dist/mac-arm64/EZ Media Server.app/Contents/MacOS/EZ Media Server"
         timeout-minutes: 3
 
