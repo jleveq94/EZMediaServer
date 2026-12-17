@@ -3,7 +3,7 @@
 # Usage: .github/scripts/release-notes.sh v1.4.2 > release-notes.md
 # Exits with 3 (and prints nothing) if CHANGELOG.md has no section for the tag.
 set -euo pipefail
-tag="$1"
+tag="v${1#v}"   # works for 1.4.4 and v1.4.4
 section=$(awk -v tag="## ${tag}" '
   $0 == tag { on = 1; next }
   on && /^## / { exit }
