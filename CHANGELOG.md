@@ -3,6 +3,14 @@
 Each release's notes are taken from this file when the release is built. Add a `## vX.Y.Z` section before publishing a
 new version on GitHub.
 
+## v1.4.3
+
+**Full screen Stage Designer**
+- New **⛶ Full screen** button in the Stage View (or press **F**). The stage fills the whole screen, so moving fixtures
+  and building the stage is much easier. Press **Esc** or **✕ Exit full screen** to go back.
+- New **▭ Design only** layout hides the 3D view and gives the Stage Designer the full width. **Design + 3D** and
+  **3D only** work as before.
+
 ## v1.4.2
 
 **More effects, and settings for every clip**

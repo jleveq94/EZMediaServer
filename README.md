@@ -184,6 +184,8 @@ really hangs, and the 3D view shows what your looks will do on the real rig.
 - Drag empty space to pan, scroll to zoom, double-click (or **⤢ Fit**) to see the whole stage. Arrow keys nudge.
   Positions snap to 10 cm (or ½ ft); hold **Alt** while dragging to place freely.
 - Pick **metres or feet**, and set the stage width and depth, in the panel on the right (click empty space to see it).
+- Need more room? Click **▭ Design only** to hide the 3D view, and **⛶ Full screen** (or press **F**) to fill the whole
+  screen with the stage. Press **Esc** (with nothing selected) or **✕ Exit full screen** to go back.
 
 **Fixtures**
 - **Pixel bars:** drag the white and green dots to set the ends (green = pixel 1). Type the real **Length**, then use

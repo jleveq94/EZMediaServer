@@ -272,7 +272,7 @@ function drawFrame() {
   if (currentTab === 'show' && show.settings.previewMode !== 'stage') drawPreview($('#showPreview'), show.settings.showOverlay, false);
   else if (currentTab === 'map') drawPreview($('#mapCanvas'), true, true);
   if (vizVisible()) viz.render(show.fixtures, lastColors, engine.outputCanvas);
-  if (currentTab === 'stage' && stageLayout() === 'split' && !document.hidden) designer.draw();
+  if (currentTab === 'stage' && stageLayout() !== '3d' && !document.hidden) designer.draw();
   requestAnimationFrame(drawFrame);
 }
 
@@ -281,7 +281,7 @@ function drawFrame() {
 let viz = null;
 try { viz = new Visualizer(); } catch (err) { console.warn('3D stage view unavailable:', err.message); }
 function vizVisible() {
-  return !!viz && !document.hidden && (currentTab === 'stage' || (currentTab === 'show' && show.settings.previewMode === 'stage'));
+  return !!viz && !document.hidden && ((currentTab === 'stage' && stageLayout() !== 'design') || (currentTab === 'show' && show.settings.previewMode === 'stage'));
 }
 function placeViz() {
   if (!viz) {
@@ -339,22 +339,42 @@ const designer = new StageDesigner($('#designCanvas'), {
   },
 });
 window.ezDesigner = designer; // handy for troubleshooting from the dev tools
-const stageLayout = () => (show.settings.stage.layout === '3d' ? '3d' : 'split');
+const stageLayout = () => (['3d', 'design'].includes(show.settings.stage.layout) ? show.settings.stage.layout : 'split');
 const unitLen = () => (show.settings.stage.units === 'ft' ? FT : 1);
 const unitName = () => (show.settings.stage.units === 'ft' ? 'ft' : 'm');
 const fmtLen = (m) => designer.fmt(m);
 
 function applyStageLayout() {
-  const split = stageLayout() === 'split';
-  $('#stageLayout').classList.toggle('split', split);
-  $('#stageLayout').classList.toggle('only3d', !split);
-  document.querySelector('.stage-toolbar').classList.toggle('only3d', !split);
+  const layout = stageLayout();
+  $('#stageLayout').classList.toggle('split', layout === 'split');
+  $('#stageLayout').classList.toggle('only3d', layout === '3d');
+  $('#stageLayout').classList.toggle('only2d', layout === 'design');
+  document.querySelector('.stage-toolbar').classList.toggle('only3d', layout === '3d');
   document.querySelectorAll('#stageLayoutToggle button').forEach((b) => b.classList.toggle('active', b.dataset.layout === stageLayout()));
   document.querySelectorAll('#designViewToggle button').forEach((b) => b.classList.toggle('active', b.dataset.dview === designer.view));
 }
 document.querySelectorAll('#stageLayoutToggle button').forEach((b) => b.addEventListener('click', () => {
   show.settings.stage.layout = b.dataset.layout; save(); applyStageLayout();
+  if (b.dataset.layout !== '3d') setTimeout(() => designer.fit(), 60);
 }));
+
+// ---- full screen Stage view: the stage tab fills the whole screen (or the window, if the
+// system won't go full screen), so there's more room to place fixtures and build the stage.
+let stageFull = false;
+function setStageFull(on) {
+  if (on === stageFull) return;
+  stageFull = on;
+  const tab = $('#tab-stage');
+  tab.classList.toggle('fullscreen', on);
+  $('#btnStageFull').textContent = on ? '✕ Exit full screen' : '⛶ Full screen';
+  $('#btnStageFull').classList.toggle('primary', on);
+  // the whole page goes full screen (so dialogs and messages still show); the stage tab covers it
+  if (on && !document.fullscreenElement && document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(() => {});
+  if (!on && document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  setTimeout(() => { if (stageLayout() !== '3d') designer.fit(); $('#designCanvas').focus(); }, 120);
+}
+$('#btnStageFull').onclick = () => setStageFull(!stageFull);
+document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && stageFull) setStageFull(false); });
 document.querySelectorAll('#designViewToggle button').forEach((b) => b.addEventListener('click', () => {
   designer.adjustPhoto = false;
   designer.setView(b.dataset.dview); applyStageLayout(); renderStageInspector();
@@ -387,7 +407,11 @@ $('#designCanvas').addEventListener('keydown', (e) => {
     if (designer.nudge(...keys[e.key])) { e.preventDefault(); e.stopPropagation(); save(); renderStageInspector(); }
   } else if (e.key === 'Escape') {
     e.stopPropagation(); // (Escape elsewhere fades to black)
-    if (designer.adjustPhoto) { designer.adjustPhoto = false; renderStageInspector(); } else designer.select([]);
+    if (designer.adjustPhoto) { designer.adjustPhoto = false; renderStageInspector(); }
+    else if (designer.sel.length || !stageFull) designer.select([]);
+    else setStageFull(false);
+  } else if ((e.key === 'f' || e.key === 'F') && !e.metaKey && !e.ctrlKey && !e.altKey) {
+    e.preventDefault(); e.stopPropagation(); setStageFull(!stageFull);
   } else if ((e.key === 'Delete' || e.key === 'Backspace') && designer.sel.some((x) => x.kind === 'object')) {
     e.preventDefault(); e.stopPropagation();
     deleteScenery(designer.sel.filter((x) => x.kind === 'object').map((x) => x.id));
@@ -834,6 +858,7 @@ function setTab(name) {
   document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.id === 'tab-' + name));
   if (name === 'settings') { loadInterfaces(); loadDisplays(); renderControlMonitor(); renderArtnetList(); }
   if (name === 'stage') { applyStageLayout(); renderStageInspector(); }
+  else if (stageFull) setStageFull(false);
   placeViz();
 }
 document.querySelectorAll('.tabs button').forEach((b) => b.addEventListener('click', () => setTab(b.dataset.tab)));
@@ -2383,6 +2408,8 @@ document.addEventListener('keydown', (e) => {
   if (e.key >= '1' && e.key <= '9') { const c = clipsIn(selectedLayerId)[Number(e.key) - 1]; if (c) playClip(c); }
   else if (e.key === 'b' || e.key === 'B') setBlackout(!show.settings.blackout);
   else if (e.key === ' ' && currentTab === 'show' && !e.target.matches('button')) { e.preventDefault(); if (e.shiftKey) cueBack(); else cueGo(); }
+  else if (e.key === 'Escape' && stageFull) setStageFull(false);   // never fade to black just to leave full screen
+  else if ((e.key === 'f' || e.key === 'F') && currentTab === 'stage' && !e.metaKey && !e.ctrlKey && !e.altKey) setStageFull(!stageFull);
   else if (e.key === 'Escape') fadeToBlack();
   else if ((e.key === 'Delete' || e.key === 'Backspace') && currentTab === 'map' && mapSel.size) {
     removeFixtures(selectedFixtures());
