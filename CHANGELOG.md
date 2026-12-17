@@ -3,6 +3,21 @@
 Each release's notes are taken from this file when the release is built. Add a `## vX.Y.Z` section before publishing a
 new version on GitHub.
 
+## v1.5.0
+
+**More effects, and settings for every clip**
+- 10 new color effects: **Strobe**, **Lines**, **Checkerboard**, **Rings**, **Radar Sweep**, **Scanner**, **Iris**,
+  **Plasma**, **Starfield** and **Static** (20 in all).
+- Every color effect has **Speed** and, where it fits, an **Amount** (number of bars or lines, density, beam width,
+  flash length…). Existing effects look the same as before at the default settings.
+- Every clip, including videos, pictures and live inputs, now has in its ✎ editor:
+  - **Speed:** videos can play slower or faster.
+  - **Color:** tint any clip a color, with an amount.
+  - **Clip effect:** Hue Shift, Hue Cycle, Strobe, Mirror (left/right or top/bottom), Kaleidoscope, Invert,
+    Black & White, Blur and Pixelate, each with its own amount.
+  - **Fade time:** give a clip its own fade, used when it goes live and when it fades out, whether that's from the
+    app or from a lighting console. Clips without one use the Fade Time slider.
+
 ## v1.4.1
 
 **Intel Mac version**

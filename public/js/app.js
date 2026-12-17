@@ -1,5 +1,5 @@
 // EZ Media Server – control page
-import { Engine, GENERATORS, generatorThumbnail, beatClock, WAVEFORMS, RAMP_DIRECTIONS, RAMP_DEFAULTS } from './engine.js';
+import { Engine, GENERATORS, CLIP_FX, clipFadeTime, generatorThumbnail, beatClock, WAVEFORMS, RAMP_DIRECTIONS, RAMP_DEFAULTS } from './engine.js';
 import { CHANNEL_TYPES, computePatch, buildDmx, packUniverses, fixtureCells, cellCount, parseChannels, isDmx } from './mapper.js';
 import { KINDS, BUILTIN_PROFILES, POSITIONS } from './library.js';
 import { Visualizer, AIM_LABELS } from './visualizer.js';
@@ -912,7 +912,7 @@ function renderDeck() {
         onclick: (e) => { e.stopPropagation(); layer.output = layer.output === false; syncEngineLayers(); save(); renderDeck(); },
       }, layer.output !== false ? '🖥 On LED wall' : '💡 Lights only'),
       h('div', { class: 'layer-btns' },
-        h('button', { title: 'Fade this layer out', onclick: (e) => { e.stopPropagation(); engine.clear(layer.id, Number(show.settings.fade)); afterLiveChange(); } }, '■'),
+        h('button', { title: 'Fade this layer out', onclick: (e) => { e.stopPropagation(); clearLayer(layer.id); afterLiveChange(); } }, '■'),
         h('button', { title: 'Move layer up', disabled: n === show.layers.length, onclick: (e) => { e.stopPropagation(); moveLayer(layer, 1); } }, '▲'),
         h('button', { title: 'Move layer down', disabled: n === 1, onclick: (e) => { e.stopPropagation(); moveLayer(layer, -1); } }, '▼'),
         h('button', { title: 'Delete layer', class: 'danger', disabled: show.layers.length === 1, onclick: (e) => { e.stopPropagation(); deleteLayer(layer); } }, '✕')));
@@ -969,8 +969,12 @@ $('#btnAddLayer').onclick = () => {
   syncEngineLayers(); save(); renderDeck();
 };
 
+// Fade time for a clip: its own if set, otherwise the show's Fade setting.
+const fadeFor = (clip) => clipFadeTime(clip, Number(show.settings.fade));
+// Fading a layer out uses the fade time of the clip that's on it.
+const clearLayer = (layerId) => engine.clear(layerId, fadeFor(engine.liveClip(layerId)));
 function playClip(clip) {
-  engine.play(clip.layer, clip, Number(show.settings.fade));
+  engine.play(clip.layer, clip, fadeFor(clip));
   afterLiveChange();
 }
 function afterLiveChange() { updateLiveLabel(); renderDeck(); }
@@ -982,7 +986,7 @@ function updateLiveLabel() {
     l.classList.add('on');
   } else { l.textContent = 'Nothing playing'; l.classList.remove('on'); }
 }
-function fadeToBlack() { engine.clearAll(Number(show.settings.fade)); afterLiveChange(); }
+function fadeToBlack() { for (const l of show.layers) clearLayer(l.id); afterLiveChange(); }
 
 function setBlackout(on) {
   show.settings.blackout = on;
@@ -1106,6 +1110,9 @@ async function addGenerator() {
     wash: ['#1a2cff', '#7a1cff'], solid: ['#ff8a1c', '#000000'], gradient: ['#ff3c00', '#ffb000'], rainbow: ['#000', '#000'],
     pulse: ['#2050ff', '#000'], twinkle: ['#050a30', '#ffffff'], chase: ['#000000', '#ffffff'], rise: ['#12002e', '#ff2080'], fire: ['#000', '#000'],
     ramp: ['#000000', '#ff3000'],
+    strobe: ['#000000', '#ffffff'], lines: ['#001040', '#20c0ff'], checker: ['#000000', '#ff2060'], rings: ['#050015', '#9040ff'],
+    radar: ['#000a05', '#30ff80'], scanner: ['#000000', '#ff1010'], iris: ['#000000', '#ffd080'], plasma: ['#0020ff', '#ff00a0'],
+    stars: ['#000008', '#ffffff'], noise: ['#000000', '#c0c0c0'],
   };
   for (const [key, g] of Object.entries(GENERATORS)) {
     const clip = { id: uid(), type: 'generator', name: g.label, generator: key, color1: presets[key][0], color2: presets[key][1], rate: 1, ...(g.bpm ? RAMP_DEFAULTS : {}) };
@@ -1164,21 +1171,60 @@ function editClip(clip) {
   const field = (label, input) => h('label', {}, label, input);
   const body = h('div', { class: 'editor-grid' });
   body.append(h('div', { class: 'full' }, field('Name', h('input', { value: clip.name, oninput: (e) => { clip.name = e.target.value; update(); } }))));
+  const slider = (label, key, min, max, step, def, fmt) => {
+    const val = clip[key] ?? def;
+    const out = h('span', { class: 'val' }, fmt(val));
+    return h('div', { class: 'full' }, field(label, h('span', { class: 'slider-row' },
+      h('input', { type: 'range', min, max, step, value: val, oninput: (e) => { clip[key] = Number(e.target.value); out.textContent = fmt(clip[key]); update(); },
+        ondblclick: (e) => { clip[key] = def; e.target.value = def; out.textContent = fmt(def); update(); } }), out)));
+  };
+  const pct = (v) => Math.round(v) + '%';
+  const speedFmt = (v) => Number(v).toFixed(2).replace(/\.?0+$/, '') + '×';
   if (clip.type === 'generator') {
     const sel = h('select', { onchange: (e) => { clip.generator = e.target.value; update(); rebuild(); } },
       Object.entries(GENERATORS).map(([k, g]) => h('option', { value: k, selected: k === clip.generator }, g.label)));
     body.append(h('div', { class: 'full' }, field('Effect', sel)));
-    const ncol = GENERATORS[clip.generator]?.colors ?? 2;
+    const g = GENERATORS[clip.generator] || {};
+    const ncol = g.colors ?? 2;
     if (ncol >= 1) body.append(field(ncol === 2 ? 'Color 1' : 'Color', h('input', { type: 'color', value: clip.color1, oninput: (e) => { clip.color1 = e.target.value; update(); } })));
     if (ncol >= 2) body.append(field('Color 2', h('input', { type: 'color', value: clip.color2, oninput: (e) => { clip.color2 = e.target.value; update(); } })));
-    if (GENERATORS[clip.generator]?.bpm) bpmControls(clip, body, field, update);
-    else body.append(h('div', { class: 'full' }, field('Effect speed', h('input', { type: 'range', min: 0.1, max: 4, step: 0.1, value: clip.rate ?? 1, oninput: (e) => { clip.rate = Number(e.target.value); update(); } }))));
+    if (g.bpm) bpmControls(clip, body, field, update);
+    else body.append(slider('Speed', 'rate', 0.1, 4, 0.05, 1, speedFmt));
+    if (g.amount) body.append(slider(`Amount: ${g.amount}`, 'amount', 0, 100, 1, 50, pct));
   } else {
     body.append(field('Fit to output', h('select', { onchange: (e) => { clip.fit = e.target.value; update(); } },
       [['cover', 'Fill (crop edges)'], ['contain', 'Fit (show all, black bars)'], ['stretch', 'Stretch']].map(([v, l]) => h('option', { value: v, selected: clip.fit === v }, l)))));
     if (clip.type === 'video') body.append(h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: clip.loop !== false, onchange: (e) => { clip.loop = e.target.checked; update(); } }), 'Loop video'));
+    if (clip.type === 'video') body.append(slider('Speed (playback speed of this video)', 'rate', 0.1, 4, 0.05, 1, speedFmt));
     if (clip.type === 'camera') body.append(h('p', { class: 'hint full' }, 'The input opens when the clip goes live, so the device is free the rest of the time.'));
   }
+
+  // Color: tint any clip
+  body.append(h('h4', { class: 'full editor-section' }, 'Color'));
+  body.append(field('Tint color', h('input', { type: 'color', value: clip.tint || '#ff8000', oninput: (e) => { clip.tint = e.target.value; if (!clip.tintAmount) { clip.tintAmount = 100; rebuild(); } update(); } })));
+  body.append(h('div', {}));
+  body.append(slider('Tint amount (0 = original colors)', 'tintAmount', 0, 100, 1, 0, pct));
+
+  // Clip effect, Resolume-style
+  body.append(h('h4', { class: 'full editor-section' }, 'Clip effect'));
+  const fxSel = h('select', { onchange: (e) => { clip.fx = e.target.value; update(); rebuild(); } },
+    Object.entries(CLIP_FX).map(([k, f]) => h('option', { value: k, selected: k === (clip.fx || 'none') }, f.label)));
+  body.append(h('div', { class: 'full' }, field('Effect on this clip', fxSel)));
+  const fx = CLIP_FX[clip.fx];
+  if (fx?.amount) body.append(slider(`Effect amount: ${fx.amount}`, 'fxAmount', 0, 100, 1, 50, pct));
+  if (fx?.speed && clip.type !== 'generator' && clip.type !== 'video') body.append(slider('Effect speed', 'rate', 0.1, 4, 0.05, 1, speedFmt));
+  if (fx?.speed && (clip.type === 'generator' || clip.type === 'video')) body.append(h('p', { class: 'hint full' }, 'The effect runs at this clip\'s Speed.'));
+
+  // Fade time for this clip
+  body.append(h('h4', { class: 'full editor-section' }, 'Fade'));
+  const own = clip.fade !== undefined && clip.fade !== null && clip.fade !== '';
+  const fadeIn = h('input', { type: 'number', min: 0, max: 60, step: 0.1, value: own ? clip.fade : '', placeholder: `Default (${Number(show.settings.fade).toFixed(1)} s)`, disabled: !own,
+    oninput: (e) => { clip.fade = e.target.value === '' ? null : Math.max(0, Number(e.target.value)); update(); } });
+  body.append(h('label', { class: 'check full' }, h('input', { type: 'checkbox', checked: own, onchange: (e) => {
+    clip.fade = e.target.checked ? Number(show.settings.fade) : null; fadeIn.disabled = !e.target.checked; fadeIn.value = e.target.checked ? clip.fade : ''; update();
+  } }), 'Own fade time for this clip'));
+  body.append(h('div', { class: 'full' }, field('Fade time (seconds), used when this clip goes live and when it fades out', fadeIn)));
+
   function rebuild() { closeDialog(); setTimeout(() => editClip(clip), 0); }
   openDialog('Edit Clip', body, [
     { label: '🗑 Delete', value: 'delete', class: 'danger' },
@@ -1186,7 +1232,7 @@ function editClip(clip) {
     { label: 'Done', value: null, class: 'primary' },
   ]).then((v) => {
     if (v === 'delete') {
-      if (engine.liveClip(clip.layer)?.id === clip.id) { engine.clear(clip.layer, Number(show.settings.fade)); updateLiveLabel(); }
+      if (engine.liveClip(clip.layer)?.id === clip.id) { clearLayer(clip.layer); updateLiveLabel(); }
       show.clips = show.clips.filter((c) => c !== clip); save(); renderDeck();
     } else if (v === 'dup') {
       const copy = { ...structuredClone(clip), id: uid(), name: clip.name + ' copy' };
@@ -1902,10 +1948,10 @@ function onControlDmx(m) {
     } else if (a.type === 'clip') {
       const layer = show.layers[a.layer];
       if (!layer) continue;
-      if (a.number === 0) engine.clear(layer.id, Number(show.settings.fade));
+      if (a.number === 0) clearLayer(layer.id);
       else {
         const clip = clipsIn(layer.id)[a.number - 1];
-        if (clip) engine.play(layer.id, clip, Number(show.settings.fade));
+        if (clip) engine.play(layer.id, clip, fadeFor(clip));
       }
       liveChanged = true;
     }

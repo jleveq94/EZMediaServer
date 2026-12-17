@@ -202,6 +202,15 @@ async function test(name, fn) {
     assert.strictEqual(E.rampValue({ ...c, length: 50 }, 0, 0.6), 0);  // off for the rest of the cycle
     assert.ok(Math.abs(E.rampValue({ ...c, length: 50 }, 0, 0.25) - 0.5) < 1e-9);
   });
+  await test('a clip can have its own fade time', () => {
+    assert.strictEqual(E.clipFadeTime({}, 1.5), 1.5);
+    assert.strictEqual(E.clipFadeTime({ fade: null }, 1.5), 1.5);
+    assert.strictEqual(E.clipFadeTime({ fade: '' }, 1.5), 1.5);
+    assert.strictEqual(E.clipFadeTime({ fade: 0 }, 1.5), 0);
+    assert.strictEqual(E.clipFadeTime({ fade: 4 }, 1.5), 4);
+    assert.strictEqual(E.clipFadeTime(null, 2), 2);
+    assert.ok(Object.keys(E.GENERATORS).length >= 20 && E.CLIP_FX.kaleido && E.CLIP_FX.none);
+  });
   await test('offset and blocks spread the phase like Hog', () => {
     const c = { offset: 360, blocks: 4 };
     // 4 blocks across 360° = 0°, 90°, 180°, 270°: each block hits a quarter beat later

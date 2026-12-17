@@ -216,7 +216,17 @@ own crossfade, then the layers are mixed together:
 - **Clips:** click to go live on their layer with a crossfade (**Fade Time**). Keys **1–9** trigger clips on the selected layer.
   - **＋ Video / Image:** upload MP4/MOV/WebM or images, or drag files onto the clips area (stored in `~/Documents/EZ Media Server/Media`).
   - **＋ Live Input:** cameras and HDMI/SDI capture cards (Blackmagic, Elgato, Magewell…).
-  - **＋ Color Effect:** built-in looks with no media needed (wash, breathe, twinkle, rising glow, candle, rainbow…).
+  - **＋ Color Effect:** 20 built-in looks with no media needed: wash, solid, gradient, rainbow, breathe, twinkle,
+    chase, rising glow, candle, BPM ramp, strobe, lines, checkerboard, rings, radar sweep, scanner, iris, plasma,
+    starfield and static. Each has its own colors, **Speed** and an **Amount** (bars, density, beam width, … whatever
+    fits that effect; double-click a slider to reset it).
+  - **Every clip** (video, image, live input or effect) has its own settings in its ✎ editor:
+    - **Speed:** playback speed for videos, animation speed for effects.
+    - **Color:** a tint color and tint amount, which recolor the clip while keeping its light and dark.
+    - **Clip effect:** Hue Shift, Hue Cycle, Strobe, Mirror, Kaleidoscope, Invert, Black & White, Blur or
+      Pixelate, each with its own amount.
+    - **Fade:** an own fade time, used when that clip goes live and when it fades out (from the app, a key or
+      the console). Clips without one use the Fade Time slider.
   - **Ramp (BPM)** is a Hog-style tempo effect. Type the song's BPM (or tap it in), press **⟲ Sync** on beat 1, and it
     stays locked to the song. Settings:
     - **Wave:** ramp inverse (snap on, fade out), ramp, sine, triangle or step.
