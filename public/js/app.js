@@ -1,5 +1,5 @@
 // EZ Media Server – control page
-import { Engine, GENERATORS, CLIP_FX, clipFadeTime, generatorThumbnail, beatClock, WAVEFORMS, RAMP_DIRECTIONS, RAMP_DEFAULTS } from './engine.js';
+import { Engine, GENERATORS, CLIP_FX, clipFadeTime, generatorThumbnail, beatClock, WAVEFORMS, RAMP_DIRECTIONS, RAMP_DEFAULTS, startsOnHit } from './engine.js';
 import { CHANNEL_TYPES, computePatch, buildDmx, packUniverses, fixtureCells, cellCount, parseChannels, isDmx } from './mapper.js';
 import { KINDS, BUILTIN_PROFILES, POSITIONS } from './library.js';
 import { Visualizer, AIM_LABELS } from './visualizer.js';
@@ -72,7 +72,7 @@ function defaultShow() {
       artnet: { broadcast: '', offset: 1 },
       fps: 40, fade: 1, master: 100, speed: 100, resolution: '960x540', showOverlay: true,
       stage: { width: 12, depth: 8 }, outputDisplay: '', previewMode: 'video', haze: 60,
-      control: { enabled: false, universe: 100, address: 1, cues: false },
+      control: { enabled: false, universe: 100, address: 1, cues: false, lead: 0 },
       cuelist: null,
     },
     cuelists: [],
@@ -211,6 +211,7 @@ function schedule() {
 }
 onmessage = (e) => {
   if (e.data === 'done') { busy = false; schedule(); }
+  else if (e.data === 'now') { if (timer && !busy) { clearTimeout(timer); timer = null; next = performance.now(); busy = true; postMessage(0); } }
   else { interval = e.data; if (!timer && !busy) schedule(); }
 };`;
 const ticker = new Worker(URL.createObjectURL(new Blob([TICKER_SRC], { type: 'text/javascript' })));
@@ -1147,7 +1148,7 @@ function renderCuelist() {
   const l = activeCuelist();
   const at = l ? cueAt.get(l.id) : undefined;
   const next = l && l.cues.length ? (at === undefined ? 0 : at + 1) : -1;
-  box.replaceChildren(
+  box.replaceChildren(...[
     h('div', { class: 'cl-head' }, h('h3', {}, 'Cuelists'),
       h('button', { title: 'New cuelist (e.g. one per song)', onclick: () => cuelistMenu('new') }, '＋')),
     show.cuelists.length ? h('div', { class: 'cl-pick' },
@@ -1166,7 +1167,8 @@ function renderCuelist() {
     }, h('span', { class: 'cl-num' }, String(i + 1)),
       h('span', { class: 'cl-name' }, cue.name, h('small', {}, cueSummary(cue) + (cue.fade !== null && cue.fade !== undefined && cue.fade !== '' ? ` · ${Number(cue.fade).toFixed(1)} s` : ''))),
       h('button', { class: 'cl-edit', title: 'Edit cue', onclick: (e) => { e.stopPropagation(); editCue(l, cue); } }, '✎')))) : null,
-    h('div', { class: 'row' }, h('button', { class: 'wide', title: 'Save what is live now as a new cue, after the current one', onclick: recordCue }, '● Record cue')));
+    h('div', { class: 'row' }, h('button', { class: 'wide', title: 'Save what is live now as a new cue, after the current one', onclick: recordCue }, '● Record cue')),
+  ].filter(Boolean)); // replaceChildren would print a null as the text "null"
 }
 
 function playClip(clip) {
@@ -1349,8 +1351,12 @@ function bpmControls(clip, body, field, update) {
   } }, 'Tap');
   const sync = h('button', { type: 'button', title: 'Press on beat 1 to line every BPM effect up with the song', onclick: () => { beatClock.resync(); toast('Synced to the beat'); } }, '⟲ Sync');
 
+  const hit = h('label', { class: 'check full', title: 'For cues fired from the lighting console in time with the music' },
+    h('input', { type: 'checkbox', checked: clip.hit !== false, onchange: (e) => { clip.hit = e.target.checked; update(); } }),
+    ' Start on the hit: when this clip starts it snaps in (no fade) and that moment becomes beat 1');
   body.append(
     h('div', { class: 'full bpm-row' }, field('BPM', bpmInput), tap, sync),
+    hit,
     field('Beats per cycle', select('beats', [[0.25, '¼ beat'], [0.5, '½ beat'], [1, '1 beat'], [2, '2 beats'], [4, '4 beats (1 bar)'], [8, '8 beats (2 bars)'], [16, '16 beats (4 bars)']])),
     field('Wave', select('wave', Object.entries(WAVEFORMS).map(([k, [l]]) => [k, l]))),
     h('div', { class: 'full' }, field('Size (how far it goes from Color 1 to Color 2)', slider('size', 0, 100, 1, '%'))),
@@ -1358,7 +1364,7 @@ function bpmControls(clip, body, field, update) {
     h('div', { class: 'full' }, field('Offset (spread across the rig, 0° = all together, 360° = one full wave)', slider('offset', 0, 720, 15, '°'))),
     field('Direction', select('direction', Object.entries(RAMP_DIRECTIONS))),
     field('Blocks', select('blocks', [[0, 'Smooth (every pixel)'], ...[2, 3, 4, 5, 6, 8, 10, 12, 16, 20, 24, 32].map((n) => [n, `${n} blocks`])])),
-    h('p', { class: 'hint full' }, 'Type the song\'s BPM, or tap Tap on the beat. Press ⟲ Sync on beat 1 to line it up. All BPM effects share one beat clock, so they stay in step. Blocks makes groups of the picture move together, e.g. 4 blocks across 4 sticks gives each stick its own step, like Hog\'s per-fixture offset. The Speed fader does not change BPM effects.'),
+    h('p', { class: 'hint full' }, 'Type the song\'s BPM, or tap Tap on the beat. With Start on the hit, firing the clip on beat 1 (by hand, a cue or the console) lines it up; otherwise press ⟲ Sync on beat 1. All BPM effects share one beat clock, so they stay in step. Blocks makes groups of the picture move together, e.g. 4 blocks across 4 sticks gives each stick its own step, like Hog\'s per-fixture offset. The Speed fader does not change BPM effects.'),
   );
 }
 
@@ -2331,6 +2337,7 @@ function onControlDmx(m) {
     }
   }
   if (actions.some((a) => a.type === 'master' || a.type === 'fade' || a.type === 'speed')) refreshControlsUi();
+  if (actions.length) ticker.postMessage('now'); // send the new look out right away, not on the next frame
   if (liveChanged) afterLiveChange();
   if (actions.length) save();
   if (currentTab === 'settings') renderControlMonitor();
@@ -2384,7 +2391,9 @@ function bindControlSettings() {
   $('#ctlUniverse').value = c.universe;
   $('#ctlAddress').value = c.address;
   $('#ctlCues').checked = !!c.cues;
+  $('#ctlLead').value = c.lead || 0;
   const commit = () => {
+    engine.beatLead = Number(c.lead) || 0;
     controlIn.reset();
     controlIn.cues = !!c.cues;
     const count = controlChannelCount(c.cues);
@@ -2399,6 +2408,7 @@ function bindControlSettings() {
   $('#ctlUniverse').onchange = (e) => { c.universe = Math.max(1, Math.min(63999, Number(e.target.value) || 100)); commit(); };
   $('#ctlAddress').onchange = (e) => { c.address = Math.max(1, Math.min(512 - controlChannelCount(c.cues) + 1, Number(e.target.value) || 1)); e.target.value = c.address; commit(); };
   $('#ctlCues').onchange = (e) => { c.cues = e.target.checked; commit(); };
+  $('#ctlLead').onchange = (e) => { c.lead = Math.max(0, Math.min(1000, Math.round(Number(e.target.value) || 0))); e.target.value = c.lead; commit(); };
   commit();
 }
 

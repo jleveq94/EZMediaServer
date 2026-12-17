@@ -255,15 +255,11 @@ function startServer(opts = {}) {
   });
 
   // Forward incoming control DMX to the page.
-  let pendingIn = null, inTimer = null;
-  const flushIn = () => {
-    inTimer = null;
-    if (!pendingIn) return;
-    const msg = JSON.stringify({ type: 'dmxin', universe: sacnIn.config.universe, source: pendingIn.name, data: [...pendingIn.data] });
-    pendingIn = null;
+  // The receiver only reports changes, so each one goes to the page straight away.
+  sacnIn.on('dmx', (cur) => {
+    const msg = JSON.stringify({ type: 'dmxin', universe: sacnIn.config.universe, source: cur.name, data: [...cur.data] });
     for (const c of clients) c.send(msg);
-  };
-  sacnIn.on('dmx', (cur) => { pendingIn = cur; if (!inTimer) inTimer = setTimeout(flushIn, 10); });
+  });
 
   let lastCount = 0;
   const statusTimer = setInterval(() => {
@@ -287,7 +283,6 @@ function startServer(opts = {}) {
           if (closing) return;
           closing = true;
           clearInterval(statusTimer);
-          clearTimeout(inTimer);
           for (const c of clients) c.close();
           clients.clear();
           sacn.close(); sacnIn.close(); artnet.close();

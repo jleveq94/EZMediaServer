@@ -95,6 +95,12 @@ A channel does something only when its value **changes**, so the buttons and sli
 too: whichever moved last wins. When LightKey starts sending, its first values are just noted, so nothing jumps
 when you connect. Settings shows a live monitor of every control channel and what it's currently selecting.
 
+**Tight timing (BPM effects fired from the console):** a control change goes live within a few milliseconds of
+reaching EZ Media Server. To keep it tight on the console side:
+- Give the EZ Media Server fixture's channels **0 time** in the cue (Hog: select the fixture, `Time 0 Enter`), so the
+  value jumps instead of fading through other clip numbers.
+- Leave the ramp clip's **Start on the hit** on, and set **Beat lag compensation** for the rest of the delay.
+
 ---
 
 ## 1. Network (Settings)
@@ -257,6 +263,11 @@ own crossfade, then the layers are mixed together:
       gives 0°, 90°, 180°, 270°, like a Hog per-fixture offset.
 
     Every BPM effect shares one beat clock, and the Speed fader does not change them.
+
+    **Start on the hit** (on by default): when the clip starts, it snaps in with no fade and that moment becomes
+    beat 1. So if your console fires the cue on beat 1 (for example a Hog cue fired by AbleSet over OSC), the ramp
+    lands on the music with no ⟲ Sync needed. If the ramps still land just after the beat, raise **Beat lag
+    compensation** under Settings → sACN Control Input in steps of 10–20 ms until they line up.
   - **✎** edits a clip (colours, speed, fit, loop, duplicate, delete). Drag to reorder.
 - **Master Intensity**, **Speed**, **Fade to Black** (Esc) and **Blackout** (B).
 

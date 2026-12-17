@@ -3,6 +3,17 @@
 Each release's notes are taken from this file when the release is built. Add a `## vX.Y.Z` section before publishing a
 new version on GitHub.
 
+## v1.4.4
+
+**BPM effects land on the beat when the console fires them**
+- New **Start on the hit** for Ramp (BPM) clips, on by default. When the clip starts (from the console, a cue or a
+  click) it snaps in with no fade, and that moment becomes beat 1. Fire it on beat 1 and it lines up with the song,
+  with no ⟲ Sync needed.
+- New **Beat lag compensation** (Settings → sACN Control Input) adds back the few milliseconds a cue takes to get
+  from the console to EZ Media Server.
+- Console changes now go out to the lights right away, instead of waiting for the next frame.
+- Fixed: the Cuelists panel showed the word "null" when there were no cuelists.
+
 ## v1.4.3
 
 **Full screen Stage Designer**

@@ -217,6 +217,18 @@ async function test(name, fn) {
     assert.strictEqual(E.rampValue({ ...c, length: 50 }, 0, 0.6), 0);  // off for the rest of the cycle
     assert.ok(Math.abs(E.rampValue({ ...c, length: 50 }, 0, 0.25) - 0.5) < 1e-9);
   });
+  await test('a BPM clip started on the hit snaps in and makes that moment beat 1', () => {
+    const ramp = { id: 'r', type: 'generator', generator: 'ramp' };
+    assert.strictEqual(E.startsOnHit(ramp), true);
+    assert.strictEqual(E.startsOnHit({ ...ramp, hit: false }), false);
+    assert.strictEqual(E.startsOnHit({ id: 'w', type: 'generator', generator: 'wash' }), false);
+    E.beatClock.anchor = -100000;
+    const t0 = performance.now();
+    // what Engine.play does for such a clip, with 50 ms of lag compensation
+    E.beatClock.resync(t0 - 50);
+    const b = E.beatClock.beats(120, t0);
+    assert.ok(Math.abs(b - 0.1) < 1e-9, 'counts the beat from 50 ms ago at 120 BPM');
+  });
   await test('a clip can have its own fade time', () => {
     assert.strictEqual(E.clipFadeTime({}, 1.5), 1.5);
     assert.strictEqual(E.clipFadeTime({ fade: null }, 1.5), 1.5);

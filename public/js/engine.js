@@ -57,6 +57,9 @@ export const beatClock = {
   beats(bpm, at = performance.now()) { return ((at - this.anchor) / 1000) * (bpm / 60); },
 };
 
+/** True for a BPM effect clip set to start on the hit (the default). */
+export const startsOnHit = (clip) => clip?.type === 'generator' && !!GENERATORS[clip.generator]?.bpm && clip.hit !== false;
+
 export const WAVEFORMS = {
   rampInv:  ['Ramp inverse (snap on, fade out)', (q) => 1 - q],
   ramp:     ['Ramp (fade up, snap off)', (q) => q],
@@ -509,6 +512,7 @@ export class Engine {
     this.layers = new Map();
     this.order = [];          // layer ids, bottom first
     this.speed = 1;
+    this.beatLead = 0; // ms: a BPM clip that starts "on the hit" counts its beat from this long ago (console/network lag)
     this.master = 1;
     this.blackout = false;
     this.time = 0;
@@ -543,6 +547,9 @@ export class Engine {
   play(layerId, clip, fadeTime) {
     const l = this.layers.get(layerId);
     if (!l) return;
+    // A BPM effect started "on the hit" snaps in and makes this moment the downbeat,
+    // so when a console fires it on beat 1 the first step lands on beat 1.
+    if (startsOnHit(clip)) { beatClock.resync(performance.now() - Math.max(0, this.beatLead || 0)); fadeTime = 0; }
     if (l.live && l.live.clip.id === clip.id) { l.live.source.start(); return; } // retrigger from the top
     if (l.prev) this._dispose(l.prev);
     l.prev = l.live;
