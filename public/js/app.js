@@ -5,7 +5,7 @@ import { KINDS, BUILTIN_PROFILES, POSITIONS } from './library.js';
 import { Visualizer, AIM_LABELS } from './visualizer.js';
 import { StageDesigner } from './stagedesign.js';
 import { placeOf, ensurePlace, stageDims, AIM_PRESETS, SCENERY, newScenery, matchMappingToStage, placeCentre, floorHeightAt, FT } from './stage.js';
-import { ControlInput, controlChannelMap, CONTROL_CHANNEL_COUNT, CONTROL_LAYERS } from './control.js';
+import { ControlInput, controlChannelMap, controlChannelCount, CONTROL_LAYERS } from './control.js';
 
 // ---------------------------------------------------------------- helpers
 const $ = (sel) => document.querySelector(sel);
@@ -72,7 +72,7 @@ function defaultShow() {
       artnet: { broadcast: '', offset: 1 },
       fps: 40, fade: 1, master: 100, speed: 100, resolution: '960x540', showOverlay: true,
       stage: { width: 12, depth: 8 }, outputDisplay: '', previewMode: 'video', haze: 60,
-      control: { enabled: false, universe: 100, address: 1 },
+      control: { enabled: false, universe: 100, address: 1, cues: false },
       cuelist: null,
     },
     cuelists: [],
@@ -1127,7 +1127,7 @@ function renderCuelist() {
       h('button', { title: 'New cuelist (e.g. one per song)', onclick: () => cuelistMenu('new') }, '＋')),
     show.cuelists.length ? h('div', { class: 'cl-pick' },
       h('select', { title: 'Choose a cuelist', onchange: (e) => { show.settings.cuelist = e.target.value; save(); renderCuelist(); } },
-        show.cuelists.map((c) => h('option', { value: c.id, selected: c === l }, c.name))),
+        show.cuelists.map((c, i) => h('option', { value: c.id, selected: c === l }, `${i + 1}. ${c.name}`))),
       h('button', { title: 'Rename', onclick: () => cuelistMenu('rename') }, '✎'),
       h('button', { title: 'Duplicate', onclick: () => cuelistMenu('dup') }, '⧉'),
       h('button', { title: 'Delete cuelist', onclick: () => cuelistMenu('delete') }, '🗑')) : null,
@@ -2271,6 +2271,7 @@ function onControlDmx(m) {
   const c = show.settings.control;
   if (!c.enabled) return;
   controlSource = m.source;
+  controlIn.cues = !!c.cues;
   const actions = controlIn.process(m.data, c.address);
   let liveChanged = false;
   for (const a of actions) {
@@ -2284,6 +2285,15 @@ function onControlDmx(m) {
       syncEngineLayers();
       const el = document.querySelector(`[data-layer-op="${layer.id}"]`);
       if (el) { el.value = a.value; el.nextSibling.textContent = a.value + '%'; }
+    } else if (a.type === 'cuelist') {
+      const list = show.cuelists[a.number - 1];
+      if (list && show.settings.cuelist !== list.id) { show.settings.cuelist = list.id; renderCuelist(); }
+    } else if (a.type === 'cue') {
+      const list = a.cuelist > 0 ? show.cuelists[a.cuelist - 1] : activeCuelist();
+      if (list && list.cues[a.number - 1]) {
+        if (show.settings.cuelist !== list.id) show.settings.cuelist = list.id;
+        runCue(list, a.number - 1);
+      }
     } else if (a.type === 'clip') {
       const layer = show.layers[a.layer];
       if (!layer) continue;
@@ -2320,7 +2330,7 @@ function updateControlStatus() {
 function renderControlMonitor() {
   const c = show.settings.control;
   const vals = controlIn.values();
-  const rows = controlChannelMap().map((ch) => {
+  const rows = controlChannelMap(!!c.cues).map((ch) => {
     const layer = ch.layer != null ? show.layers[ch.layer] : null;
     const label = ch.layer != null ? ch.label.replace(`Layer ${ch.layer + 1}`, `Layer ${ch.layer + 1}${layer ? ` (${layer.name})` : ' (not created)'}`) : ch.label;
     let now = vals ? vals[ch.offset] : '–';
@@ -2328,7 +2338,15 @@ function renderControlMonitor() {
       const clip = clipsIn(layer.id)[vals[ch.offset] - 1];
       now = vals[ch.offset] === 0 ? '0 (clear)' : `${vals[ch.offset]}${clip ? ` – ${clip.name}` : ' (no clip)'}`;
     }
-    return h('tr', {}, h('td', {}, String(c.address + ch.offset)), h('td', {}, label), h('td', { class: 'hint' }, ch.range), h('td', {}, String(now)));
+    if (vals && vals[ch.offset] !== undefined && ch.cuelist) {
+      const l = show.cuelists[vals[ch.offset] - 1];
+      now = vals[ch.offset] === 0 ? '0 (keep current)' : `${vals[ch.offset]}${l ? ` – ${l.name}` : ' (no cuelist)'}`;
+    }
+    if (vals && vals[ch.offset] !== undefined && ch.cue) {
+      const ln = vals[ch.offset - 1], l = ln > 0 ? show.cuelists[ln - 1] : activeCuelist(), cue = l?.cues[vals[ch.offset] - 1];
+      now = vals[ch.offset] === 0 ? '0' : `${vals[ch.offset]}${cue ? ` – ${cue.name}` : ' (no cue)'}`;
+    }
+    return h('tr', {}, h('td', {}, String(c.address + ch.offset)), h('td', {}, label), h('td', { class: 'hint' }, ch.range), h('td', {}, String(now ?? '–')));
   });
   $('#controlMap').replaceChildren(h('table', { class: 'patch-table' },
     h('thead', {}, h('tr', {}, h('th', {}, 'Address'), h('th', {}, 'Does'), h('th', {}, 'Values'), h('th', {}, 'Now'))),
@@ -2340,16 +2358,22 @@ function bindControlSettings() {
   $('#ctlEnabled').checked = c.enabled;
   $('#ctlUniverse').value = c.universe;
   $('#ctlAddress').value = c.address;
+  $('#ctlCues').checked = !!c.cues;
   const commit = () => {
     controlIn.reset();
+    controlIn.cues = !!c.cues;
+    const count = controlChannelCount(c.cues);
+    if (c.address > 512 - count + 1) { c.address = 512 - count + 1; $('#ctlAddress').value = c.address; }
+    $('#ctlAddress').max = 512 - count + 1;
+    $('#ctlCount').textContent = String(count);
     const used = patchInfo.universes.includes(c.universe);
     $('#ctlWarning').textContent = used ? `⚠ Universe ${c.universe} is also used by your fixtures' output. Pick a universe nothing else uses.` : '';
     sendConfig(); save(); updateControlStatus(); renderControlMonitor();
   };
   $('#ctlEnabled').onchange = (e) => { c.enabled = e.target.checked; commit(); };
   $('#ctlUniverse').onchange = (e) => { c.universe = Math.max(1, Math.min(63999, Number(e.target.value) || 100)); commit(); };
-  $('#ctlAddress').onchange = (e) => { c.address = Math.max(1, Math.min(512 - CONTROL_CHANNEL_COUNT + 1, Number(e.target.value) || 1)); e.target.value = c.address; commit(); };
-  $('#ctlCount').textContent = String(CONTROL_CHANNEL_COUNT);
+  $('#ctlAddress').onchange = (e) => { c.address = Math.max(1, Math.min(512 - controlChannelCount(c.cues) + 1, Number(e.target.value) || 1)); e.target.value = c.address; commit(); };
+  $('#ctlCues').onchange = (e) => { c.cues = e.target.checked; commit(); };
   commit();
 }
 

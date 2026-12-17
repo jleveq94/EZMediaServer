@@ -24,6 +24,11 @@ new version on GitHub.
 - Each cue sets, per layer, a clip, **Fade out** or **No change** (tracking), and optionally the layer's opacity, with
   either one fade time for the whole cue or each clip's own fade.
 
+**Run cuelists from the lighting console**
+- New option in Settings → sACN Control Input: **Cuelist channels**. It adds channel 12 (cuelist number) and channel
+  13 (cue number) to the control fixture, so a console cue can run "cuelist 3, cue 2". Channels 1–11 are unchanged,
+  and it's off until you turn it on.
+
 **Move several fixtures at once**
 - On Fixtures & Mapping, drag a box or ⌘/Ctrl-click to select several fixtures, then drag them together or nudge
   them with the arrow keys. ⌘/Ctrl+A selects all, and new fixtures from the wizard stay selected.

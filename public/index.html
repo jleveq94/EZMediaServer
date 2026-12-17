@@ -176,6 +176,7 @@
             <label>Control universe <input type="number" id="ctlUniverse" min="1" max="63999"></label>
             <label>Start address <input type="number" id="ctlAddress" min="1" max="502"></label>
           </div>
+          <label class="check"><input type="checkbox" id="ctlCues"> Cuelist channels: 2 more channels (12 = cuelist, 13 = cue) so the console can run cuelists</label>
           <p class="error" id="ctlWarning"></p>
           <p>Status: <span id="controlStatus" class="hint">Off</span></p>
           <p class="hint">In LightKey, add a generic/custom fixture with <b id="ctlCount">11</b> channels on this universe and address, and send that universe over sACN to this Mac (multicast works when both apps are on the same Mac). A channel acts when its value <b>changes</b>, so the buttons here keep working too.</p>

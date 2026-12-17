@@ -81,6 +81,12 @@ Let one operator run everything from LightKey: its cues pick clips and fade laye
 | 6 / 7 | Layer 2 clip / opacity | |
 | 8 / 9 | Layer 3 clip / opacity | |
 | 10 / 11 | Layer 4 clip / opacity | |
+| 12 | Cuelist *(only with "Cuelist channels" on)* | 0 = keep the current cuelist, 1, 2, 3 … = that cuelist (numbers are shown in the cuelist picker) |
+| 13 | Cue *(only with "Cuelist channels" on)* | 0 = nothing, 1, 2, 3 … = run that cue |
+
+**Cuelist channels** (Settings → sACN Control Input → *Cuelist channels*) add channels 12 and 13, so a console cue can
+run "cuelist 3, cue 2" directly. Make sure the two extra channels are free on the console. Like the other channels,
+cue 13 acts when its value changes: to fire the same cue twice in a row, go through 0 (or another cue) in between.
 
 For example, a LightKey cue "Worship" that sets channel 4 to **1** and channel 6 to **3** puts clip 1 on the Background layer
 and clip 3 on layer 2.

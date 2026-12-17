@@ -182,6 +182,21 @@ async function test(name, fn) {
     d[12] = 0;
     assert.deepStrictEqual(ci.process(d, 10), [{ type: 'clip', layer: 0, number: 0 }]);
   });
+  await test('cuelist channels pick a cuelist and run a cue', () => {
+    const ci = new C.ControlInput();
+    const d = new Uint8Array(512);
+    ci.cues = true;
+    assert.strictEqual(C.controlChannelCount(true), 13);
+    assert.deepStrictEqual(ci.process(d, 8), []);
+    d[7 + 11] = 2; d[7 + 12] = 3; // cuelist 2, cue 3
+    assert.deepStrictEqual(ci.process(d, 8), [{ type: 'cuelist', number: 2 }, { type: 'cue', cuelist: 2, number: 3 }]);
+    d[7 + 12] = 4;
+    assert.deepStrictEqual(ci.process(d, 8), [{ type: 'cue', cuelist: 2, number: 4 }]);
+    d[7 + 12] = 0;
+    assert.deepStrictEqual(ci.process(d, 8), []);
+    ci.cues = false; ci.reset(); ci.process(d, 8); d[7 + 12] = 5;
+    assert.deepStrictEqual(ci.process(d, 8), []); // channels 12/13 ignored when turned off
+  });
   await test('speed and fade scaling', () => {
     assert.strictEqual(C.dmxToSpeed(0), 10);
     assert.strictEqual(C.dmxToSpeed(128), 100);

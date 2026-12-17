@@ -167,7 +167,7 @@ button:disabled { opacity: .35; cursor: default; }
 .in-badge { font-size: 12.5px; padding: 3px 8px; border-radius: 6px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
 .in-badge.ok { color: var(--live); border-color: var(--live); }
 .ok-text { color: var(--live); font-weight: 600; }
-.control-map { max-height: 320px; overflow: auto; }
+.control-map { max-height: 400px; overflow: auto; }
 .patch-table th { text-align: left; color: var(--muted); font-weight: 500; padding: 3px 6px; }
 @media (min-width: 1100px) { .wide-panel { grid-column: span 2; } }
 .update-badge { font-size: 12.5px; padding: 3px 10px; border-radius: 6px; border: 1px solid var(--accent, #4aa3ff); color: var(--accent, #4aa3ff); background: transparent; white-space: nowrap; }
