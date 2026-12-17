@@ -3,7 +3,7 @@
 Each release's notes are taken from this file when the release is built. Add a `## vX.Y.Z` section before publishing a
 new version on GitHub.
 
-## v1.5.0
+## v1.4.2
 
 **More effects, and settings for every clip**
 - 10 new color effects: **Strobe**, **Lines**, **Checkerboard**, **Rings**, **Radar Sweep**, **Scanner**, **Iris**,

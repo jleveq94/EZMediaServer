@@ -118,26 +118,10 @@ jobs:
         env:
           TAG: ${{ steps.rel.outputs.tag }}
         run: |
-          # this version's section of CHANGELOG.md, then the install steps
-          awk -v tag="## ${TAG}" '
-            $0 == tag { on = 1; next }
-            on && /^## / { exit }
-            on { print }
-          ' CHANGELOG.md > release-notes.md
-          if [ ! -s release-notes.md ]; then echo "See CHANGELOG.md for what changed." > release-notes.md; fi
-          cat >> release-notes.md <<'NOTES'
-
-          ---
-          ## Install or update
-          1. Download the version for your Mac: **EZ-Media-Server-mac-arm64.dmg** for Apple Silicon (M1, M2, M3, M4…)
-             or **EZ-Media-Server-mac-x64.dmg** for Intel Macs (macOS 12 Monterey or newer). Not sure? Apple menu →
-             **About This Mac**: "Chip: Apple…" means Apple Silicon, "Processor: Intel…" means Intel. Open the .dmg and drag **EZ Media Server** into Applications (choose **Replace** when updating).
-          2. First launch: macOS blocks apps without a paid Apple developer signature. Open the app once, then go to
-             **System Settings → Privacy & Security** and click **Open Anyway**.
-          3. Allow **Local Network** access (needed to send sACN and Art-Net) and **Camera** access (for capture cards).
-
-          Your show, fixtures and media live in `~/Documents/EZ Media Server` and are kept when you update.
-          NOTES
+          # this version's section of CHANGELOG.md plus install steps; with no section, keep the release's own notes
+          if .github/scripts/release-notes.sh "$TAG" > release-notes.md; then echo "keep=false" >> "$GITHUB_ENV"
+          else gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body > release-notes.md 2>/dev/null || true
+            [ -s release-notes.md ] || echo "See CHANGELOG.md for what changed." > release-notes.md; fi
           cat release-notes.md
 
       - name: Publish to the GitHub Release
@@ -155,3 +139,21 @@ jobs:
           gh release edit "$TAG" $R --title "EZ Media Server $TAG" --notes-file release-notes.md
           gh release upload "$TAG" $R --clobber $FILES
           gh release view "$TAG" $R --json assets --jq '.assets[].name'
+
+  # Quick job (no Mac needed): keeps the newest release's notes in step with CHANGELOG.md, so notes
+  # appear straight away even while the Mac builds wait for a runner.
+  notes:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Update release notes from CHANGELOG.md
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then tag="$GITHUB_REF_NAME"
+          elif [ -n "${{ github.event.inputs.tag }}" ]; then tag="${{ github.event.inputs.tag }}"
+          else tag=$(grep -m1 -oE '^## v[0-9]+\.[0-9]+\.[0-9]+' CHANGELOG.md | sed 's/^## //'); fi
+          if [ -z "$tag" ] || ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then echo "No published release for ${tag:-this version} yet."; exit 0; fi
+          if ! .github/scripts/release-notes.sh "$tag" > release-notes.md; then echo "CHANGELOG.md has no section for $tag; leaving its notes as they are."; exit 0; fi
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --notes-file release-notes.md
+          echo "Updated the notes of $tag:"; cat release-notes.md
