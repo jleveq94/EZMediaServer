@@ -219,3 +219,30 @@ button.on { border-color: #ffcf4a; color: #ffcf4a; }
 .slider-row input { flex: 1; }
 .slider-row .val { min-width: 44px; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
 .editor-section { margin: 14px 0 0; padding-top: 10px; border-top: 1px solid var(--line, #333); font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+.align-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0; }
+.align-tools .hint { min-width: 48px; }
+.align-tools button { padding: 4px 10px; }
+/* cuelists */
+.show-top .cuelist-panel { flex: 0 0 290px; max-height: calc(56vh + 40px); display: flex; flex-direction: column; }
+.cl-head { display: flex; align-items: center; justify-content: space-between; }
+.cl-head h3 { margin: 0; }
+.cl-head button { padding: 2px 10px; }
+.cl-pick { display: flex; gap: 4px; margin: 8px 0; }
+.cl-pick select { flex: 1; min-width: 0; }
+.cl-pick button { padding: 4px 8px; }
+.cl-go { display: flex; gap: 8px; margin: 6px 0 4px; }
+.cl-go .cl-back { flex: 0 0 auto; }
+.cl-go .cl-gobtn { flex: 1; font-size: 20px; font-weight: 800; letter-spacing: .1em; padding: 10px; background: var(--live); border-color: var(--live); color: #04210f; }
+.cl-go button:disabled { opacity: .45; cursor: default; }
+.cl-next { margin-bottom: 6px; }
+.cl-cues { overflow-y: auto; flex: 1 1 auto; min-height: 60px; border: 1px solid var(--line); border-radius: 8px; }
+.cl-cue { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-bottom: 1px solid var(--line); cursor: pointer; }
+.cl-cue:last-child { border-bottom: 0; }
+.cl-cue:hover { background: var(--panel2); }
+.cl-cue.live { background: rgba(34,197,94,.16); box-shadow: inset 3px 0 0 var(--live); }
+.cl-cue.next { box-shadow: inset 3px 0 0 var(--warn); }
+.cl-num { min-width: 22px; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+.cl-name { flex: 1; min-width: 0; }
+.cl-name small { display: block; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cl-edit { padding: 2px 8px; }
+@media (max-width: 1100px) { .show-top { flex-wrap: wrap; } .show-top .cuelist-panel { flex-basis: 100%; max-height: none; } }

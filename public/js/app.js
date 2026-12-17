@@ -73,7 +73,9 @@ function defaultShow() {
       fps: 40, fade: 1, master: 100, speed: 100, resolution: '960x540', showOverlay: true,
       stage: { width: 12, depth: 8 }, outputDisplay: '', previewMode: 'video', haze: 60,
       control: { enabled: false, universe: 100, address: 1 },
+      cuelist: null,
     },
+    cuelists: [],
     profiles: [],
     clips: [
       g('Worship Wash', 'wash', '#1a2cff', '#7a1cff'),
@@ -331,7 +333,7 @@ const designer = new StageDesigner($('#designCanvas'), {
   },
   selectionChanged: () => {
     const fx = designer.sel.filter((x) => x.kind === 'fixture').map((x) => x.id);
-    if (fx.length === 1) selectedId = fx[0];
+    if (fx.length) selectFixtures(fx);
     viz?.setSelected(fx);
     renderStageInspector(true);
   },
@@ -650,7 +652,7 @@ function inspectFixture(box, f) {
   box.append(h('h4', {}, 'Video'),
     h('p', { class: 'tip' }, 'Where it samples the video is set on the Fixtures & Mapping tab, or use ⇄ Match video to stage.'),
     h('div', { class: 'btns' },
-      h('button', { onclick: () => { selectedId = f.id; setTab('map'); renderEditor(); } }, '💡 Fixture settings'),
+      h('button', { onclick: () => { selectFixtures([f.id]); setTab('map'); renderEditor(); } }, '💡 Fixture settings'),
       placed ? h('button', { title: 'Forget the stage position and show it where it sits on the video again', onclick: () => { delete f.place; save(); renderStageInspector(); } }, '↺ Reset position') : null));
 }
 
@@ -745,7 +747,13 @@ function drawPreview(c, overlay, editing) {
   ctx.drawImage(engine.canvas, 0, 0, W, H);
   if (!overlay) return;
   if (editing) { ctx.fillStyle = 'rgba(0,0,0,0.35)'; ctx.fillRect(0, 0, W, H); }
-  for (const f of show.fixtures) drawFixture(ctx, f, W, H, dpr, editing && f.id === selectedId, editing);
+  for (const f of show.fixtures) drawFixture(ctx, f, W, H, dpr, editing && mapSel.has(f.id), editing);
+  if (editing && marquee) {
+    const x = Math.min(marquee.a.x, marquee.b.x) * W, y = Math.min(marquee.a.y, marquee.b.y) * H;
+    const w = Math.abs(marquee.b.x - marquee.a.x) * W, hh = Math.abs(marquee.b.y - marquee.a.y) * H;
+    ctx.fillStyle = 'rgba(59,130,246,0.15)'; ctx.fillRect(x, y, w, hh);
+    ctx.strokeStyle = '#3b82f6'; ctx.lineWidth = 1.5 * dpr; ctx.setLineDash([6 * dpr, 4 * dpr]); ctx.strokeRect(x, y, w, hh); ctx.setLineDash([]);
+  }
 }
 
 function rgbCss(c) { return c ? `rgb(${c[0] | 0},${c[1] | 0},${c[2] | 0})` : '#444'; }
@@ -944,6 +952,7 @@ function renderDeck() {
     row.append(head, strip);
     deck.append(row);
   }
+  renderCuelist();
 }
 
 function moveLayer(layer, dir) {
@@ -973,6 +982,168 @@ $('#btnAddLayer').onclick = () => {
 const fadeFor = (clip) => clipFadeTime(clip, Number(show.settings.fade));
 // Fading a layer out uses the fade time of the clip that's on it.
 const clearLayer = (layerId) => engine.clear(layerId, fadeFor(engine.liveClip(layerId)));
+// ================================================================ CUELISTS
+// A cuelist is a list of looks (cues), e.g. one per song. Each cue says, per layer, which clip
+// plays (or that the layer fades out, or "no change"), and optionally the layer's opacity.
+// GO runs the next cue, like a lighting console.
+const cueAt = new Map();            // cuelist id -> index of the cue that last ran (not saved)
+const opacityTweens = new Map();
+const activeCuelist = () => show.cuelists.find((c) => c.id === show.settings.cuelist) || show.cuelists[0] || null;
+function cueSummary(cue) {
+  const parts = [];
+  for (const layer of [...show.layers].reverse()) {
+    const v = cue.layers?.[layer.id];
+    if (v === undefined) continue;
+    const name = v === null ? 'out' : (show.clips.find((c) => c.id === v)?.name ?? '(missing clip)');
+    parts.push(`${show.layers.length > 1 ? `L${layerNumber(layer)} ` : ''}${name}`);
+  }
+  return parts.join(' · ') || 'no changes';
+}
+function tweenOpacity(layer, target, seconds) {
+  cancelAnimationFrame(opacityTweens.get(layer.id));
+  const from = layer.opacity ?? 100, t0 = performance.now();
+  const step = () => {
+    const k = seconds > 0 ? Math.min(1, (performance.now() - t0) / (seconds * 1000)) : 1;
+    layer.opacity = Math.round(from + (target - from) * k);
+    syncEngineLayers();
+    const el = document.querySelector(`[data-layer-op="${layer.id}"]`);
+    if (el) { el.value = layer.opacity; if (el.nextSibling) el.nextSibling.textContent = layer.opacity + '%'; }
+    if (k < 1) opacityTweens.set(layer.id, requestAnimationFrame(step)); else { opacityTweens.delete(layer.id); save(); }
+  };
+  step();
+}
+function runCue(list, index) {
+  const cue = list?.cues[index];
+  if (!cue) return;
+  const own = cue.fade !== undefined && cue.fade !== null && cue.fade !== '';
+  for (const layer of show.layers) {
+    const v = cue.layers?.[layer.id];
+    if (v === null) {
+      if (engine.liveClip(layer.id)) engine.clear(layer.id, own ? Number(cue.fade) : fadeFor(engine.liveClip(layer.id)));
+    } else if (v !== undefined) {
+      const clip = show.clips.find((c) => c.id === v && c.layer === layer.id);
+      if (clip && engine.liveClip(layer.id)?.id !== clip.id) engine.play(layer.id, clip, own ? Number(cue.fade) : fadeFor(clip));
+    }
+    const op = cue.opacity?.[layer.id];
+    if (op !== undefined && op !== null && op !== (layer.opacity ?? 100)) {
+      tweenOpacity(layer, op, own ? Number(cue.fade) : fadeFor(v ? show.clips.find((c) => c.id === v) : engine.liveClip(layer.id)));
+    }
+  }
+  cueAt.set(list.id, index);
+  afterLiveChange(); renderCuelist();
+}
+function cueGo() { const l = activeCuelist(); if (!l || !l.cues.length) return; const i = cueAt.get(l.id); runCue(l, i === undefined ? 0 : Math.min(l.cues.length - 1, i + 1)); }
+function cueBack() { const l = activeCuelist(); const i = l && cueAt.get(l.id); if (l && i > 0) runCue(l, i - 1); }
+function snapshotCue(cue) {
+  cue.layers = {}; cue.opacity = {};
+  for (const layer of show.layers) { cue.layers[layer.id] = engine.liveClip(layer.id)?.id ?? null; cue.opacity[layer.id] = layer.opacity ?? 100; }
+  return cue;
+}
+function recordCue() {
+  let l = activeCuelist();
+  if (!l) { l = { id: uid(), name: 'Cuelist 1', cues: [] }; show.cuelists.push(l); show.settings.cuelist = l.id; }
+  const at = cueAt.has(l.id) ? cueAt.get(l.id) + 1 : l.cues.length;
+  const cue = snapshotCue({ id: uid(), name: `Cue ${l.cues.length + 1}`, fade: null });
+  l.cues.splice(at, 0, cue);
+  cueAt.set(l.id, at);
+  save(); renderCuelist(); toast(`Recorded ${cue.name}`);
+}
+async function cuelistMenu(action) {
+  const l = activeCuelist();
+  if (action === 'new' || action === 'dup') {
+    const name = await promptText(action === 'dup' ? 'Copy cuelist' : 'New cuelist', 'Name (e.g. the song)', action === 'dup' && l ? `${l.name} copy` : `Cuelist ${show.cuelists.length + 1}`);
+    if (!name) return;
+    const n = action === 'dup' && l ? { ...structuredClone(l), id: uid(), name } : { id: uid(), name, cues: [] };
+    if (action === 'dup') n.cues.forEach((c) => { c.id = uid(); });
+    show.cuelists.push(n); show.settings.cuelist = n.id;
+  } else if (action === 'rename' && l) {
+    const name = await promptText('Rename cuelist', 'Name', l.name);
+    if (name) l.name = name;
+  } else if (action === 'delete' && l) {
+    if (!confirm(`Delete the cuelist "${l.name}" and its ${l.cues.length} cue${l.cues.length === 1 ? '' : 's'}?`)) return;
+    show.cuelists = show.cuelists.filter((x) => x !== l); cueAt.delete(l.id);
+    show.settings.cuelist = show.cuelists[0]?.id ?? null;
+  }
+  save(); renderCuelist();
+}
+async function promptText(title, label, value) {
+  const input = h('input', { value, onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); input.closest('dialog')?.querySelector('.dialog-buttons .primary')?.click(); } } });
+  setTimeout(() => { input.focus(); input.select(); }, 30);
+  const ok = await openDialog(title, h('label', {}, label, input), [{ label: 'Cancel', value: false }, { label: 'OK', value: true, class: 'primary' }]);
+  return ok ? input.value.trim() : null;
+}
+function editCue(list, cue) {
+  const body = h('div', { class: 'editor-grid' });
+  body.append(h('div', { class: 'full' }, h('label', {}, 'Name', h('input', { value: cue.name, oninput: (e) => { cue.name = e.target.value; save(); renderCuelist(); } }))));
+  const own = cue.fade !== undefined && cue.fade !== null && cue.fade !== '';
+  const fadeIn = h('input', { type: 'number', min: 0, max: 60, step: 0.1, value: own ? cue.fade : '', disabled: !own, placeholder: 'Each clip\'s own fade',
+    oninput: (e) => { cue.fade = e.target.value === '' ? null : Math.max(0, Number(e.target.value)); save(); renderCuelist(); } });
+  body.append(h('label', { class: 'check full' }, h('input', { type: 'checkbox', checked: own, onchange: (e) => {
+    cue.fade = e.target.checked ? Number(show.settings.fade) : null; fadeIn.disabled = !e.target.checked; fadeIn.value = e.target.checked ? cue.fade : ''; save(); renderCuelist();
+  } }), 'One fade time for the whole cue'), h('div', { class: 'full' }, h('label', {}, 'Cue fade time (seconds). Off: each clip uses its own fade.', fadeIn)));
+  body.append(h('h4', { class: 'full editor-section' }, 'Layers'));
+  cue.layers = cue.layers || {}; cue.opacity = cue.opacity || {};
+  for (const layer of [...show.layers].reverse()) {
+    const v = cue.layers[layer.id];
+    const cur = v === undefined ? '__keep' : v === null ? '__out' : v;
+    body.append(h('label', {}, `Layer ${layerNumber(layer)}: ${layer.name}`, h('select', { onchange: (e) => {
+      const x = e.target.value;
+      if (x === '__keep') delete cue.layers[layer.id]; else cue.layers[layer.id] = x === '__out' ? null : x;
+      save(); renderCuelist();
+    } }, h('option', { value: '__keep', selected: cur === '__keep' }, '— No change —'),
+      h('option', { value: '__out', selected: cur === '__out' }, 'Fade out (clear)'),
+      clipsIn(layer.id).map((c, i) => h('option', { value: c.id, selected: cur === c.id }, `${i + 1}. ${c.name}`)))));
+    const op = cue.opacity[layer.id];
+    body.append(h('label', {}, 'Opacity', h('select', { onchange: (e) => {
+      if (e.target.value === '') delete cue.opacity[layer.id]; else cue.opacity[layer.id] = Number(e.target.value);
+      save();
+    } }, h('option', { value: '', selected: op === undefined || op === null }, '— No change —'),
+      [100, 90, 80, 75, 70, 60, 50, 40, 30, 25, 20, 10, 0].map((n) => h('option', { value: n, selected: op === n }, `${n}%`)),
+      op !== undefined && op !== null && ![100, 90, 80, 75, 70, 60, 50, 40, 30, 25, 20, 10, 0].includes(op) ? h('option', { value: op, selected: true }, `${op}%`) : null)));
+  }
+  body.append(h('p', { class: 'hint full' }, '"No change" leaves that layer as it is, like tracking on a console. A clip that is already playing keeps playing.'));
+  const i = list.cues.indexOf(cue);
+  openDialog(`Edit ${cue.name}`, body, [
+    { label: '🗑 Delete', value: 'delete', class: 'danger' },
+    { label: '● Update from live', value: 'update' },
+    { label: '↑', value: 'up' }, { label: '↓', value: 'down' },
+    { label: 'Done', value: null, class: 'primary' },
+  ]).then((v) => {
+    if (v === 'delete') { list.cues.splice(i, 1); if ((cueAt.get(list.id) ?? -1) >= list.cues.length) cueAt.set(list.id, list.cues.length - 1); }
+    else if (v === 'update') { snapshotCue(cue); toast(`Updated ${cue.name}`); }
+    else if (v === 'up' && i > 0) { list.cues.splice(i, 1); list.cues.splice(i - 1, 0, cue); }
+    else if (v === 'down' && i < list.cues.length - 1) { list.cues.splice(i, 1); list.cues.splice(i + 1, 0, cue); }
+    save(); renderCuelist();
+  });
+}
+function renderCuelist() {
+  const box = $('#cuelistPanel');
+  if (!box) return;
+  const l = activeCuelist();
+  const at = l ? cueAt.get(l.id) : undefined;
+  const next = l && l.cues.length ? (at === undefined ? 0 : at + 1) : -1;
+  box.replaceChildren(
+    h('div', { class: 'cl-head' }, h('h3', {}, 'Cuelists'),
+      h('button', { title: 'New cuelist (e.g. one per song)', onclick: () => cuelistMenu('new') }, '＋')),
+    show.cuelists.length ? h('div', { class: 'cl-pick' },
+      h('select', { title: 'Choose a cuelist', onchange: (e) => { show.settings.cuelist = e.target.value; save(); renderCuelist(); } },
+        show.cuelists.map((c) => h('option', { value: c.id, selected: c === l }, c.name))),
+      h('button', { title: 'Rename', onclick: () => cuelistMenu('rename') }, '✎'),
+      h('button', { title: 'Duplicate', onclick: () => cuelistMenu('dup') }, '⧉'),
+      h('button', { title: 'Delete cuelist', onclick: () => cuelistMenu('delete') }, '🗑')) : null,
+    h('div', { class: 'cl-go' },
+      h('button', { class: 'cl-back', title: 'Back to the previous cue (Shift+Space)', disabled: !l || !(at > 0), onclick: cueBack }, '◀ Back'),
+      h('button', { class: 'cl-gobtn primary', title: 'Run the next cue (Space)', disabled: !l || next < 0 || next >= l.cues.length, onclick: cueGo }, 'GO')),
+    h('div', { class: 'hint cl-next' }, !l ? 'Make a cuelist for each song, then record looks into it.'
+      : next >= 0 && next < l.cues.length ? `Next: ${l.cues[next].name}` : l.cues.length ? 'End of cuelist' : 'Set up a look with the clips, then record it as a cue.'),
+    l && l.cues.length ? h('div', { class: 'cl-cues' }, l.cues.map((cue, i) => h('div', {
+      class: 'cl-cue' + (i === at ? ' live' : '') + (i === next ? ' next' : ''), title: 'Click to run this cue', onclick: () => runCue(l, i),
+    }, h('span', { class: 'cl-num' }, String(i + 1)),
+      h('span', { class: 'cl-name' }, cue.name, h('small', {}, cueSummary(cue) + (cue.fade !== null && cue.fade !== undefined && cue.fade !== '' ? ` · ${Number(cue.fade).toFixed(1)} s` : ''))),
+      h('button', { class: 'cl-edit', title: 'Edit cue', onclick: (e) => { e.stopPropagation(); editCue(l, cue); } }, '✎')))) : null,
+    h('div', { class: 'row' }, h('button', { class: 'wide', title: 'Save what is live now as a new cue, after the current one', onclick: recordCue }, '● Record cue')));
+}
+
 function playClip(clip) {
   engine.play(clip.layer, clip, fadeFor(clip));
   afterLiveChange();
@@ -1261,8 +1432,20 @@ deckEl.addEventListener('drop', async (e) => {
 });
 
 // ================================================================ MAP TAB
+// Fixtures selected on the map. selectedId is the one whose settings show (the last one picked);
+// mapSel holds every selected fixture, so several can be moved, aligned and edited together.
 let selectedId = null;
+let mapSel = new Set();
 const selected = () => show.fixtures.find((f) => f.id === selectedId);
+const selectedFixtures = () => show.fixtures.filter((f) => mapSel.has(f.id));
+function selectFixtures(ids, primary = ids[ids.length - 1] ?? null) {
+  mapSel = new Set(ids);
+  selectedId = primary && mapSel.has(primary) ? primary : (ids[ids.length - 1] ?? null);
+}
+function toggleFixture(id) {
+  if (mapSel.has(id)) { mapSel.delete(id); if (selectedId === id) selectedId = [...mapSel].pop() ?? null; }
+  else { mapSel.add(id); selectedId = id; }
+}
 
 // Next free DMX spot after all existing fixtures.
 function nextFreeAddress(channelsPerCell = 3) {
@@ -1281,7 +1464,7 @@ function nameFor(base, taken = show.fixtures) {
 }
 function addFixture(f) {
   show.fixtures.push(f);
-  selectedId = f.id;
+  selectFixtures([f.id]);
   patchChanged(); renderEditor(); save(); updateStatus();
 }
 
@@ -1388,7 +1571,7 @@ async function addFixturesWizard(kind) {
 function commitWizard(fx) {
   if (!fx.length) return;
   show.fixtures.push(...fx);
-  selectedId = fx[fx.length - 1].id;
+  selectFixtures(fx.map((f) => f.id));
   patchChanged(); renderEditor(); save(); updateStatus();
   setTab('map');
   toast(`Added ${fx.length} fixture${fx.length > 1 ? 's' : ''}`);
@@ -1520,6 +1703,8 @@ async function profileBuilder(existing = {}) {
   prof.channels = toString();
   prof.name = prof.name.trim() || `Custom ${prof.kind === 'bar' ? 'pixel' : 'light'} – ${rows.length} ch`;
   show.profiles = show.profiles || [];
+  show.cuelists = Array.isArray(show.cuelists) ? show.cuelists : [];
+  cueAt.clear();
   const idx = show.profiles.findIndex((p) => p.id === prof.id);
   if (idx >= 0) show.profiles[idx] = prof; else show.profiles.push(prof);
   // fixtures that use this profile pick up the change
@@ -1567,8 +1752,17 @@ function renderFixtureList() {
   for (const f of show.fixtures) {
     const p = patchInfo.patch.get(f.id);
     list.append(h('div', {
-      class: 'fixture-item' + (f.id === selectedId ? ' selected' : '') + (p?.conflict ? ' conflict' : '') + (f.enabled === false ? ' off' : ''),
-      onclick: () => { selectedId = f.id; renderFixtureList(); renderEditor(); },
+      class: 'fixture-item' + (mapSel.has(f.id) ? ' selected' : '') + (p?.conflict ? ' conflict' : '') + (f.enabled === false ? ' off' : ''),
+      title: 'Click to select. Shift or ⌘-click to select several.',
+      onclick: (e) => {
+        if (e.shiftKey && !(e.metaKey || e.ctrlKey) && selectedId) {
+          // Shift-click: select the range from the last one picked
+          const ids = show.fixtures.map((x) => x.id), a = ids.indexOf(selectedId), b = ids.indexOf(f.id);
+          selectFixtures([...new Set([...mapSel, ...ids.slice(Math.min(a, b), Math.max(a, b) + 1)])], f.id);
+        } else if (e.metaKey || e.ctrlKey) toggleFixture(f.id);
+        else selectFixtures([f.id]);
+        renderFixtureList(); renderEditor();
+      },
     }, h('span', {}, ICON[f.type]), h('span', {}, f.name),
     h('span', { class: 'addr', title: p?.conflict ? 'Address overlaps another fixture!' : 'Universe.Address' }, f.type === 'screen' ? 'HDMI' : (p?.conflict ? '⚠ ' : '') + addrText(p))));
   }
@@ -1624,6 +1818,7 @@ function renderEditor() {
   const box = $('#fixtureEditor');
   const f = selected();
   box.replaceChildren();
+  if (mapSel.size > 1) { renderGroupEditor(box); return; }
   if (!f) { box.append(h('h3', {}, 'Fixture Settings'), h('p', { class: 'hint' }, 'Select a fixture to edit it.')); return; }
   const changed = (repatch) => { if (repatch) patchChanged(); else renderFixtureList(); save(); updateStatus(); };
   const num = (label, key, opts = {}, repatch = true) => h('label', {}, label, h('input', {
@@ -1730,7 +1925,7 @@ function renderEditor() {
 function updatePatchHintLater() { setTimeout(updatePatchHint, 0); }
 function removeFixture(f) {
   if (!confirm(`Remove ${f.name}?`)) return;
-  show.fixtures = show.fixtures.filter((x) => x !== f); selectedId = null;
+  show.fixtures = show.fixtures.filter((x) => x !== f); selectFixtures([]);
   patchChanged(); renderEditor(); save(); updateStatus();
 }
 
@@ -1743,7 +1938,7 @@ function norm(e) {
 }
 function hitTest(m) {
   const near = (x, y, px = 10) => Math.hypot((m.x - x) * m.pxW, (m.y - y) * m.pxH) <= px;
-  const order = [...show.fixtures].sort((a, b) => (a.id === selectedId) - (b.id === selectedId)).reverse();
+  const order = [...show.fixtures].sort((a, b) => mapSel.has(a.id) - mapSel.has(b.id)).reverse();
   for (const f of order) {
     if (f.type === 'bar') {
       if (near(f.x1, f.y1)) return { f, part: 'p1' };
@@ -1767,34 +1962,178 @@ function hitTest(m) {
   }
   return null;
 }
+// ---- moving several fixtures
+// Box (0..1) a fixture covers on the map.
+function fixtureBox(f) {
+  if (f.type === 'bar') return { x0: Math.min(f.x1, f.x2), y0: Math.min(f.y1, f.y2), x1: Math.max(f.x1, f.x2), y1: Math.max(f.y1, f.y2) };
+  if (f.type === 'matrix' || f.type === 'screen') return { x0: f.x, y0: f.y, x1: f.x + f.w, y1: f.y + f.h };
+  return { x0: f.x, y0: f.y, x1: f.x, y1: f.y };
+}
+function groupBox(list) {
+  const bs = list.map(fixtureBox);
+  return { x0: Math.min(...bs.map((b) => b.x0)), y0: Math.min(...bs.map((b) => b.y0)), x1: Math.max(...bs.map((b) => b.x1)), y1: Math.max(...bs.map((b) => b.y1)) };
+}
+function shiftFixture(f, dx, dy) {
+  if (f.type === 'bar') { f.x1 += dx; f.x2 += dx; f.y1 += dy; f.y2 += dy; }
+  else { f.x += dx; f.y += dy; }
+}
+// Move fixtures together, keeping the whole group on the picture.
+function moveFixtures(list, dx, dy) {
+  if (!list.length) return;
+  const g = groupBox(list);
+  dx = Math.max(-g.x0, Math.min(1 - g.x1, dx)); dy = Math.max(-g.y0, Math.min(1 - g.y1, dy));
+  for (const f of list) shiftFixture(f, dx, dy);
+}
+const round4 = (v) => Math.round(v * 10000) / 10000;
+function tidy(f) { for (const k of ['x', 'y', 'x1', 'y1', 'x2', 'y2']) if (typeof f[k] === 'number') f[k] = round4(f[k]); }
+
+// Align or spread the selected fixtures. how: left, hcenter, right, top, vcenter, bottom, hspread, vspread
+function arrangeFixtures(how) {
+  const list = selectedFixtures();
+  if (list.length < 2) return;
+  const g = groupBox(list);
+  if (how === 'hspread' || how === 'vspread') {
+    const hz = how === 'hspread';
+    const c = (f) => { const b = fixtureBox(f); return hz ? (b.x0 + b.x1) / 2 : (b.y0 + b.y1) / 2; };
+    const sorted = [...list].sort((a, b) => c(a) - c(b));
+    const first = c(sorted[0]), last = c(sorted[sorted.length - 1]), step = (last - first) / (sorted.length - 1);
+    sorted.forEach((f, i) => { const d = first + step * i - c(f); shiftFixture(f, hz ? d : 0, hz ? 0 : d); });
+  } else {
+    for (const f of list) {
+      const b = fixtureBox(f);
+      const d = {
+        left: [g.x0 - b.x0, 0], right: [g.x1 - b.x1, 0], hcenter: [(g.x0 + g.x1) / 2 - (b.x0 + b.x1) / 2, 0],
+        top: [0, g.y0 - b.y0], bottom: [0, g.y1 - b.y1], vcenter: [0, (g.y0 + g.y1) / 2 - (b.y0 + b.y1) / 2],
+      }[how];
+      shiftFixture(f, d[0], d[1]);
+    }
+  }
+  list.forEach(tidy);
+  save();
+}
+
+// Settings panel when several fixtures are selected.
+function renderGroupEditor(box) {
+  const list = selectedFixtures();
+  const lights = list.filter((f) => f.type !== 'screen');
+  const changed = (repatch) => { if (repatch) patchChanged(); else renderFixtureList(); save(); updateStatus(); };
+  const same = (key, def) => { const v = new Set(list.map((f) => f[key] ?? def)); return v.size === 1 ? [...v][0] : null; };
+  const bulkSelect = (label, key, options, def, repatch, targets = list) => {
+    const cur = same(key, def);
+    return h('label', {}, label, h('select', { onchange: (e) => { for (const f of targets) f[key] = e.target.value; changed(repatch); } },
+      cur === null ? h('option', { value: '', selected: true, disabled: true }, '(mixed)') : null,
+      options.map(([v, l]) => h('option', { value: v, selected: cur === v }, l))));
+  };
+  const btn = (label, title, fn) => h('button', { title, onclick: fn }, label);
+  const grid = h('div', { class: 'editor-grid' },
+    h('div', { class: 'full' }, bulkSelect('Follows', 'source', [['all', 'All layers (the full picture)'], ...[...show.layers].reverse().map((l) => [l.id, `Layer ${layerNumber(l)}: ${l.name}`])], 'all', false)),
+    lights.length ? bulkSelect('Send with', 'protocol', PROTOCOLS, 'sacn', true, lights) : null,
+    lights.length ? h('label', {}, 'Brightness', h('input', { type: 'range', min: 0, max: 100, value: same('brightness', 100) ?? 100,
+      oninput: (e) => { for (const f of lights) f.brightness = Number(e.target.value); save(); } })) : null,
+    lights.length ? h('label', { class: 'check full' }, h('input', { type: 'checkbox', checked: lights.every((f) => f.enabled !== false),
+      onchange: (e) => { for (const f of lights) f.enabled = e.target.checked; changed(false); } }), 'Output enabled') : null);
+  box.append(
+    h('h3', {}, `${list.length} fixtures selected`),
+    h('p', { class: 'hint' }, 'Drag any of them on the map to move them all. Arrow keys nudge (Shift = bigger steps).'),
+    h('div', { class: 'align-tools' },
+      h('span', { class: 'hint' }, 'Align'),
+      btn('⇤', 'Line up left edges', () => arrangeFixtures('left')),
+      btn('↔', 'Centre horizontally', () => arrangeFixtures('hcenter')),
+      btn('⇥', 'Line up right edges', () => arrangeFixtures('right')),
+      btn('⤒', 'Line up top edges', () => arrangeFixtures('top')),
+      btn('↕', 'Centre vertically', () => arrangeFixtures('vcenter')),
+      btn('⤓', 'Line up bottom edges', () => arrangeFixtures('bottom'))),
+    h('div', { class: 'align-tools' },
+      h('span', { class: 'hint' }, 'Spread'),
+      btn('⟷ Evenly across', 'Same gap between each, left to right', () => arrangeFixtures('hspread')),
+      btn('↕ Evenly down', 'Same gap between each, top to bottom', () => arrangeFixtures('vspread'))),
+    grid,
+    h('div', { class: 'row' },
+      list.some((f) => f.type === 'bar') ? btn('⇅ Flip Direction', 'Swap which end is pixel 1 on every selected bar', () => {
+        for (const f of list.filter((x) => x.type === 'bar')) {
+          [f.x1, f.y1, f.x2, f.y2] = [f.x2, f.y2, f.x1, f.y1];
+          if (f.place) { const q = f.place; [q.x1, q.y1, q.z1, q.x2, q.y2, q.z2] = [q.x2, q.y2, q.z2, q.x1, q.y1, q.z1]; }
+        }
+        save();
+      }) : null,
+      lights.length ? btn('💡 Identify', 'Light them up full white for 3 seconds', () => { for (const f of lights) identify.set(f.id, Date.now() + 3000); }) : null,
+      h('button', { class: 'danger', onclick: () => removeFixtures(list) }, `🗑 Remove ${list.length}`)),
+    h('p', { class: 'hint' }, 'Shift-drag on empty space adds to the selection. ⌘/Ctrl-click adds or removes one. ⌘/Ctrl+A selects all.'));
+}
+function removeFixtures(list) {
+  if (!list.length) return;
+  if (!confirm(list.length === 1 ? `Remove ${list[0].name}?` : `Remove ${list.length} fixtures?`)) return;
+  const gone = new Set(list.map((f) => f.id));
+  show.fixtures = show.fixtures.filter((x) => !gone.has(x.id)); selectFixtures([]);
+  patchChanged(); renderEditor(); save(); updateStatus();
+}
+
+let marquee = null;
+function selectionChangedOnMap() { renderFixtureList(); renderEditor(); }
 mapCanvas.addEventListener('pointerdown', (e) => {
   const m = norm(e);
   const hit = hitTest(m);
-  if (!hit) { selectedId = null; renderFixtureList(); renderEditor(); return; }
-  if (selectedId !== hit.f.id) { selectedId = hit.f.id; renderFixtureList(); renderEditor(); }
-  drag = { ...hit, start: m, orig: structuredClone(hit.f) };
+  const additive = e.metaKey || e.ctrlKey;
   mapCanvas.setPointerCapture(e.pointerId);
+  if (!hit) {
+    // empty space: drag a box to select (Shift or ⌘ adds to what's selected)
+    marquee = { a: m, b: m, keep: e.shiftKey || additive ? [...mapSel] : [] };
+    if (!marquee.keep.length && mapSel.size) { selectFixtures([]); selectionChangedOnMap(); }
+    return;
+  }
+  if (additive) {
+    toggleFixture(hit.f.id); selectionChangedOnMap();
+    if (!mapSel.has(hit.f.id)) return;   // just removed it: nothing to drag
+  } else if (!mapSel.has(hit.f.id) || hit.part !== 'body') {
+    selectFixtures([hit.f.id]); selectionChangedOnMap();
+  } else if (selectedId !== hit.f.id) { selectedId = hit.f.id; }
+  const group = hit.part === 'body' ? selectedFixtures() : [hit.f];
+  drag = { ...hit, start: m, moved: false, origs: new Map(group.map((f) => [f.id, structuredClone(f)])), group };
 });
 mapCanvas.addEventListener('pointermove', (e) => {
   const m = norm(e);
+  if (marquee) {
+    marquee.b = m;
+    const x0 = Math.min(marquee.a.x, m.x), x1 = Math.max(marquee.a.x, m.x), y0 = Math.min(marquee.a.y, m.y), y1 = Math.max(marquee.a.y, m.y);
+    const inside = show.fixtures.filter((f) => { const b = fixtureBox(f), cx = (b.x0 + b.x1) / 2, cy = (b.y0 + b.y1) / 2; return cx >= x0 && cx <= x1 && cy >= y0 && cy <= y1; }).map((f) => f.id);
+    const ids = [...new Set([...marquee.keep, ...inside])];
+    if (ids.length !== mapSel.size || ids.some((id) => !mapSel.has(id))) { selectFixtures(ids); selectionChangedOnMap(); }
+    return;
+  }
   if (!drag) { const hit = hitTest(m); mapCanvas.style.cursor = hit ? (hit.part === 'body' ? 'move' : 'crosshair') : 'default'; return; }
-  const { f, orig, part } = drag;
+  const { f, part } = drag;
+  const orig = drag.origs.get(f.id);
   let dx = m.x - drag.start.x, dy = m.y - drag.start.y;
+  if (Math.hypot(dx * m.pxW, dy * m.pxH) > 2) drag.moved = true;
   const snap = (v) => (e.shiftKey ? v : Math.round(v * 200) / 200); // snap to 0.5% grid unless Shift held
   if (part === 'body') {
-    if (f.type === 'bar') {
-      dx = Math.max(-Math.min(orig.x1, orig.x2), Math.min(1 - Math.max(orig.x1, orig.x2), dx));
-      dy = Math.max(-Math.min(orig.y1, orig.y2), Math.min(1 - Math.max(orig.y1, orig.y2), dy));
-      f.x1 = snap(orig.x1 + dx); f.x2 = snap(orig.x2 + dx); f.y1 = snap(orig.y1 + dy); f.y2 = snap(orig.y2 + dy);
-    } else if (f.type === 'matrix' || f.type === 'screen') {
-      f.x = snap(Math.max(0, Math.min(1 - f.w, orig.x + dx))); f.y = snap(Math.max(0, Math.min(1 - f.h, orig.y + dy)));
-    } else { f.x = snap(clamp01(orig.x + dx)); f.y = snap(clamp01(orig.y + dy)); }
+    // put everyone back where they started, then move the group as one
+    for (const g of drag.group) Object.assign(g, structuredClone(drag.origs.get(g.id)));
+    const ref = fixtureBox(f);
+    const sx = snap(ref.x0 + dx) - ref.x0, sy = snap(ref.y0 + dy) - ref.y0;
+    moveFixtures(drag.group, sx, sy);
+    drag.group.forEach(tidy);
   } else if (part === 'p1') { f.x1 = snap(clamp01(m.x)); f.y1 = snap(clamp01(m.y)); }
   else if (part === 'p2') { f.x2 = snap(clamp01(m.x)); f.y2 = snap(clamp01(m.y)); }
   else if (part === 'corner') { f.w = snap(Math.max(0.01, Math.min(1 - f.x, m.x - f.x))); f.h = snap(Math.max(0.01, Math.min(1 - f.y, m.y - f.y))); }
-  else if (part === 'radius') { f.size = Math.max(0.005, Math.min(0.25, Math.hypot(m.x - f.x, (m.y - f.y) * m.pxH / m.pxW))); }
+  else if (part === 'radius') { f.size = Math.max(0.005, Math.min(0.25, Math.hypot(m.x - orig.x, (m.y - orig.y) * m.pxH / m.pxW))); }
 });
-mapCanvas.addEventListener('pointerup', () => { if (drag) { drag = null; save(); } });
+mapCanvas.addEventListener('pointerup', (e) => {
+  if (marquee) { marquee = null; return; }
+  if (!drag) return;
+  // a plain click (no drag) on one of several selected fixtures picks just that one
+  if (!drag.moved && drag.part === 'body' && mapSel.size > 1 && !(e.metaKey || e.ctrlKey || e.shiftKey)) { selectFixtures([drag.f.id]); selectionChangedOnMap(); }
+  if (drag.moved) save();
+  drag = null;
+});
+
+// Arrow keys nudge the selected fixtures on the map.
+function nudgeSelected(dx, dy) {
+  const list = selectedFixtures();
+  if (!list.length) return false;
+  moveFixtures(list, dx, dy); list.forEach(tidy); save();
+  return true;
+}
 
 // ================================================================ SETTINGS TAB
 function bindSettings() {
@@ -2019,9 +2358,16 @@ document.addEventListener('keydown', (e) => {
   if (e.target.matches('input, select, textarea') || dialogStack.length) return;
   if (e.key >= '1' && e.key <= '9') { const c = clipsIn(selectedLayerId)[Number(e.key) - 1]; if (c) playClip(c); }
   else if (e.key === 'b' || e.key === 'B') setBlackout(!show.settings.blackout);
+  else if (e.key === ' ' && currentTab === 'show' && !e.target.matches('button')) { e.preventDefault(); if (e.shiftKey) cueBack(); else cueGo(); }
   else if (e.key === 'Escape') fadeToBlack();
-  else if (e.key === 'Delete' && currentTab === 'map' && selected()) {
-    removeFixture(selected());
+  else if ((e.key === 'Delete' || e.key === 'Backspace') && currentTab === 'map' && mapSel.size) {
+    removeFixtures(selectedFixtures());
+  } else if (currentTab === 'map' && (e.metaKey || e.ctrlKey) && (e.key === 'a' || e.key === 'A')) {
+    e.preventDefault(); selectFixtures(show.fixtures.map((f) => f.id), selectedId); renderFixtureList(); renderEditor();
+  } else if (currentTab === 'map' && e.key.startsWith('Arrow') && mapSel.size) {
+    const step = e.shiftKey ? 0.02 : 0.0025;
+    const d = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
+    if (d && nudgeSelected(d[0], d[1])) e.preventDefault();
   }
 });
 
@@ -2040,11 +2386,12 @@ function loadShow(data) {
   syncEngineLayers();
   selectedLayerId = show.layers[0].id;
   controlIn.reset();
-  selectedId = null;
+  selectFixtures([]);
   applyResolution();
   bindControls(); bindSettings(); bindControlSettings(); setFps();
   setBlackout(false);
   patchChanged(); renderEditor(); renderDeck(); updateLiveLabel(); updateStatus(); placeViz();
+  renderCuelist();
 }
 
 (async function init() {

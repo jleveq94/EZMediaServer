@@ -18,6 +18,18 @@ new version on GitHub.
   - **Fade time:** give a clip its own fade, used when it goes live and when it fades out, whether that's from the
     app or from a lighting console. Clips without one use the Fade Time slider.
 
+**Cuelists**
+- Group looks into cuelists, e.g. one per song, on the Show tab. **● Record cue** saves what's live; **GO** (Space) and
+  **◀ Back** (Shift+Space) step through them like a lighting console, and clicking a cue jumps to it.
+- Each cue sets, per layer, a clip, **Fade out** or **No change** (tracking), and optionally the layer's opacity, with
+  either one fade time for the whole cue or each clip's own fade.
+
+**Move several fixtures at once**
+- On Fixtures & Mapping, drag a box or ⌘/Ctrl-click to select several fixtures, then drag them together or nudge
+  them with the arrow keys. ⌘/Ctrl+A selects all, and new fixtures from the wizard stay selected.
+- With several selected: **Align** (edges or centres), **Spread evenly**, and change *Follows*, *Send with*,
+  *Brightness* and *Output enabled* for all of them, or **Flip**, **Identify** and **Remove** them together.
+
 ## v1.4.1
 
 **Intel Mac version**

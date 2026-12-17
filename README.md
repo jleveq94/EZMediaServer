@@ -146,6 +146,16 @@ You don't need to know how Resolume patches lights. Click **＋ Add Fixtures** a
 Then **drag fixtures on the picture** to line them up with where they really are on stage. The colours you see on each
 pixel are exactly what's being sent.
 
+**Moving several at once:**
+- **Select several:** drag a box around them on empty space, or ⌘/Ctrl-click to add or remove one. Shift-drag adds a
+  box to what's already selected. In the Fixtures list, Shift-click selects a range and ⌘/Ctrl-click adds one.
+  ⌘/Ctrl+A selects all. Fixtures you just added stay selected, so you can drag the whole batch into place.
+- **Move:** drag any selected fixture to move them all. Arrow keys nudge (Shift = bigger steps).
+- **Line up:** with several selected, the panel has **Align** (left, centre, right, top, middle, bottom) and
+  **Spread evenly** (across or down).
+- **Change together:** *Follows*, *Send with*, *Brightness*, *Output enabled*, **Flip Direction**, **Identify** and
+  **Remove** apply to all of them.
+
 Per-fixture settings:
 - **Shows:** *the video* (pixel-mapped) or *a fixed colour*. Handy for lights that should just hold a colour.
 - **Brightness**, **Colour response** (choose *Pixel LEDs (gamma 2.2)* for smooth pixel fades), **Controller IP** (optional unicast).
@@ -241,6 +251,18 @@ own crossfade, then the layers are mixed together:
     Every BPM effect shares one beat clock, and the Speed fader does not change them.
   - **✎** edits a clip (colours, speed, fit, loop, duplicate, delete). Drag to reorder.
 - **Master Intensity**, **Speed**, **Fade to Black** (Esc) and **Blackout** (B).
+
+### Cuelists
+
+Group looks into **cuelists**, for example one per song or service element, and step through them like a lighting console.
+- **＋** makes a cuelist. Pick one from the list, and use ✎ to rename, ⧉ to copy and 🗑 to delete it.
+- Set up a look with the clips (any layers), then press **● Record cue**. The new cue goes after the current one.
+- **GO** (or **Space**) runs the next cue, and **◀ Back** (Shift+Space) the previous one. Click any cue to jump to it.
+  The running cue is green and the next one has an orange edge.
+- **✎** on a cue edits its name, a **fade time for the whole cue** (off = each clip's own fade), and for each layer which
+  clip plays, **Fade out**, or **No change** (that layer is left as it is, like tracking), plus the layer's opacity.
+  **Update from live** re-records it from what's playing now, and ↑ ↓ move it.
+- A clip that is already playing when its cue runs keeps playing (it doesn't restart).
 
 ## 5. LED wall / projector (Output Window)
 
