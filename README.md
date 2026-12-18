@@ -17,12 +17,13 @@ It also feeds your **LED wall / projector** through a full-screen output, and sh
 ## Install on your Mac
 
 ### Option A – download the app (easiest)
-1. Download the latest version for your Mac:
-   - Apple Silicon (M1, M2, M3, M4…): **[EZ-Media-Server-mac-arm64.dmg](https://github.com/jleveq94/EZMediaServer/releases/latest/download/EZ-Media-Server-mac-arm64.dmg)**
-   - Intel (macOS 12 Monterey or newer): **[EZ-Media-Server-mac-x64.dmg](https://github.com/jleveq94/EZMediaServer/releases/latest/download/EZ-Media-Server-mac-x64.dmg)**
+1. Open the **[latest release](https://github.com/jleveq94/EZMediaServer/releases/latest)** and download the file for
+   your Mac (the version number is in the name, e.g. `EZ-Media-Server-1.4.5-mac-arm64.dmg`):
+   - Apple Silicon (M1, M2, M3, M4…): **EZ-Media-Server-<version>-mac-arm64.dmg**
+   - Intel (macOS 12 Monterey or newer): **EZ-Media-Server-<version>-mac-x64.dmg**
 
    Not sure which? Apple menu → **About This Mac**: "Chip: Apple…" is Apple Silicon, "Processor: Intel…" is Intel.
-   These links always point to the newest release (all releases: <https://github.com/jleveq94/EZMediaServer/releases>).
+   That link always opens the newest release (all releases: <https://github.com/jleveq94/EZMediaServer/releases>).
 2. Open the `.dmg` and drag **EZ Media Server** into **Applications**.
 3. First launch: the app isn't signed with a paid Apple developer certificate, so macOS will block it the first time.
    Open it once, then go to **System Settings → Privacy & Security**, scroll down and click **Open Anyway**.

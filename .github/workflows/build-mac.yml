@@ -1,10 +1,9 @@
 name: Build Mac app
 
 # Every push builds and launch-tests the app (download it from the run's Artifacts).
-# Publishing a release with a version tag such as v1.0.1 attaches the apps to that release, which
-# becomes the permanent download link:
-#   https://github.com/jleveq94/EZMediaServer/releases/latest/download/EZ-Media-Server-mac-arm64.dmg  (Apple Silicon)
-#   https://github.com/jleveq94/EZMediaServer/releases/latest/download/EZ-Media-Server-mac-x64.dmg    (Intel)
+# Publishing a release with a version tag such as v1.0.1 attaches the apps to that release, named with
+# the version, e.g. EZ-Media-Server-1.0.1-mac-arm64.dmg (Apple Silicon) and -mac-x64.dmg (Intel).
+# The newest release is always at https://github.com/jleveq94/EZMediaServer/releases/latest
 #
 # GitHub's Mac runners are sometimes full for hours, so the same build is queued on several kinds
 # of Mac at once (Intel and Apple Silicon). Whichever Mac starts first builds both apps and publishes
@@ -38,7 +37,8 @@ jobs:
     runs-on: ${{ matrix.runner }}
     env:
       GH_TOKEN: ${{ github.token }}
-      FILES: dist/EZ-Media-Server-mac-arm64.dmg dist/EZ-Media-Server-mac-arm64.zip dist/EZ-Media-Server-mac-x64.dmg dist/EZ-Media-Server-mac-x64.zip
+      # the four app files, named with the version (EZ-Media-Server-1.4.5-mac-arm64.dmg …)
+      APPS: '^EZ-Media-Server-([0-9][0-9.]*-)?mac-(arm64|x64)\.(dmg|zip)$'
     steps:
       - uses: actions/checkout@v5
 
@@ -58,7 +58,7 @@ jobs:
           fi
           have=0
           if [ -n "$tag" ]; then
-            have=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '[.assets[].name | select(test("^EZ-Media-Server-mac-(arm64|x64)\\.(dmg|zip)$"))] | length' 2>/dev/null || echo 0)
+            have=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '[.assets[].name | select(test(env.APPS))] | length' 2>/dev/null || echo 0)
           fi
           echo "tag=$tag  apps already attached: $have/4"
           if [ -n "$tag" ] && [ "$have" -ge 4 ] && [[ "$GITHUB_REF" != refs/tags/* ]]; then
@@ -77,11 +77,12 @@ jobs:
       - name: Tests
         run: npm test
 
-      - name: Use the release tag as the app version
-        if: steps.rel.outputs.tag != ''
+      - name: Set the app version (the release tag, or the newest version in CHANGELOG.md)
+        if: steps.rel.outputs.done != 'true'
         run: |
           tag="${{ steps.rel.outputs.tag }}"
-          npm version "${tag#v}" --no-git-tag-version --allow-same-version
+          [ -n "$tag" ] || tag=$(grep -m1 -oE '^## v[0-9]+\.[0-9]+\.[0-9]+' CHANGELOG.md | sed 's/^## //')
+          [ -z "$tag" ] || npm version "${tag#v}" --no-git-tag-version --allow-same-version
 
       - name: Build EZ Media Server.app (Apple Silicon)
         if: steps.rel.outputs.done != 'true'
@@ -97,7 +98,10 @@ jobs:
           check() { archs=$(lipo -archs "$1/EZ Media Server.app/Contents/MacOS/EZ Media Server"); echo "$1: $archs"; [ "$archs" = "$2" ]; }
           check dist/mac-arm64 arm64
           check dist/mac x86_64
+          v=$(node -p "require('./package.json').version")
+          FILES="dist/EZ-Media-Server-$v-mac-arm64.dmg dist/EZ-Media-Server-$v-mac-arm64.zip dist/EZ-Media-Server-$v-mac-x64.dmg dist/EZ-Media-Server-$v-mac-x64.zip"
           ls -l $FILES
+          echo "FILES=$FILES" >> "$GITHUB_ENV"
 
       - name: Launch test (the app that matches this Mac)
         if: steps.rel.outputs.done != 'true'
@@ -137,7 +141,7 @@ jobs:
             gh release create "$TAG" $R --title "EZ Media Server $TAG" --notes-file release-notes.md --latest
           fi
           # another Mac may have finished first
-          have=$(gh release view "$TAG" $R --json assets --jq '[.assets[].name | select(test("^EZ-Media-Server-mac-(arm64|x64)\\.(dmg|zip)$"))] | length')
+          have=$(gh release view "$TAG" $R --json assets --jq '[.assets[].name | select(test(env.APPS))] | length')
           if [ "$have" -ge 4 ] && [[ "$GITHUB_REF" == refs/tags/* ]]; then echo "Already published by another Mac."; exit 0; fi
           gh release edit "$TAG" $R --title "EZ Media Server $TAG" --notes-file release-notes.md
           gh release upload "$TAG" $R --clobber $FILES

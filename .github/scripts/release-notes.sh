@@ -11,12 +11,12 @@ section=$(awk -v tag="## ${tag}" '
 ' CHANGELOG.md)
 if [ -z "$(echo "$section" | tr -d '[:space:]')" ]; then exit 3; fi
 echo "$section"
-cat <<'NOTES'
+cat <<'NOTES' | sed "s/VERSION/${tag#v}/g"
 
 ---
 ## Install or update
-1. Download the version for your Mac: **EZ-Media-Server-mac-arm64.dmg** for Apple Silicon (M1, M2, M3, M4…)
-   or **EZ-Media-Server-mac-x64.dmg** for Intel Macs (macOS 12 Monterey or newer). Not sure? Apple menu →
+1. Download the version for your Mac: **EZ-Media-Server-VERSION-mac-arm64.dmg** for Apple Silicon (M1, M2, M3, M4…)
+   or **EZ-Media-Server-VERSION-mac-x64.dmg** for Intel Macs (macOS 12 Monterey or newer). Not sure? Apple menu →
    **About This Mac**: "Chip: Apple…" means Apple Silicon, "Processor: Intel…" means Intel. Open the .dmg and drag **EZ Media Server** into Applications (choose **Replace** when updating).
 2. First launch: macOS blocks apps without a paid Apple developer signature. Open the app once, then go to
    **System Settings → Privacy & Security** and click **Open Anyway**.
