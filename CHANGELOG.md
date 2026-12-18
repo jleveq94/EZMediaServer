@@ -3,6 +3,20 @@
 Each release's notes are taken from this file when the release is built. Add a `## vX.Y.Z` section before publishing a
 new version on GitHub.
 
+## v1.4.5
+
+**Save, Save As, Open, auto save and backups**
+- The open show's name is now at the top left, with whether it's saved (*Auto-saved 10:42*, *● Unsaved changes*).
+  Click it for Save, Save As, Open and Backups.
+- **Save** (⌘S), **Save As…** (⇧⌘S), **Open…** (⌘O) and **New Show** (⌘N), also in the Mac app's File menu and
+  Settings → Show File. Keep one show per service or event.
+- **Auto save**, on by default, saves every change into the open show straight away. Turn it off to save only when
+  you choose. Even then nothing is lost if the Mac shuts down: unsaved changes come back when the app reopens.
+- **Backups** every 10 minutes while the show changes (5, 15, 30 or 60 minutes, or off, in Settings), and before you
+  open another show or start a new one with unsaved changes. **Backups…** lists them, with **Restore** and **Back up now**.
+- Your current show opens as *Untitled* after updating. Use **Save As** once to give it a name.
+- Download files now have the version in their name, e.g. `EZ-Media-Server-1.4.5-mac-arm64.dmg`.
+
 ## v1.4.4
 
 **BPM effects land on the beat when the console fires them**

@@ -9,6 +9,7 @@ const { exec } = require('child_process');
 const { SacnSender, SacnReceiver } = require('./lib/sacn');
 const { ArtNetSender } = require('./lib/artnet');
 const { handleUpgrade } = require('./lib/websocket');
+const { ShowStore } = require('./lib/showstore');
 
 const APP_VERSION = require('./package.json').version;
 const UPDATE_REPO = 'jleveq94/EZMediaServer';
@@ -43,6 +44,9 @@ function startServer(opts = {}) {
   const SHOW_FILE = path.join(DATA_DIR, 'show.json');
   const PHOTO_DIR = path.join(DATA_DIR, 'Stage Photos'); // reference photos for the Stage Designer
   for (const d of [MEDIA_DIR, DATA_DIR, PHOTO_DIR]) fs.mkdirSync(d, { recursive: true });
+  const store = new ShowStore(DATA_DIR);
+  const backupTimer = setInterval(() => { try { store.tick(); } catch (e) { console.error('[backup]', e.message); } }, 15000);
+  backupTimer.unref?.();
   const sacn = new SacnSender();
   const sacnIn = new SacnReceiver(sacn.cid); // ignores our own output
   const artnet = new ArtNetSender();
@@ -151,12 +155,28 @@ function startServer(opts = {}) {
         return sendJson(res, 200, JSON.parse(fs.readFileSync(SHOW_FILE, 'utf8')));
       }
       if (p === '/api/show' && req.method === 'PUT') {
-        const body = await readBody(req);
-        JSON.parse(body.toString('utf8')); // validate
-        const tmp = SHOW_FILE + '.tmp';
-        fs.writeFileSync(tmp, body);
-        fs.renameSync(tmp, SHOW_FILE);
-        return sendJson(res, 200, { ok: true });
+        const body = await readBody(req, 64 * 1024 * 1024);
+        const project = store.writeWorking(body.toString('utf8'), { baseline: url.searchParams.has('baseline') });
+        return sendJson(res, 200, { ok: true, project });
+      }
+      // ---- show files: save, save as, open, new, backups
+      if (p.startsWith('/api/project') || p.startsWith('/api/backups')) {
+        const body = req.method === 'POST' ? await readBody(req) : null;
+        const args = body && body.length ? JSON.parse(body.toString('utf8')) : {};
+        try {
+          if (p === '/api/project' && req.method === 'GET') return sendJson(res, 200, store.status());
+          if (p === '/api/projects' && req.method === 'GET') return sendJson(res, 200, store.list());
+          if (p === '/api/project/save' && req.method === 'POST') return sendJson(res, 200, store.save(args.name, { overwrite: !!args.overwrite }));
+          if (p === '/api/project/open' && req.method === 'POST') return sendJson(res, 200, store.open(args.name));
+          if (p === '/api/project/new' && req.method === 'POST') return sendJson(res, 200, store.newShow());
+          if (p === '/api/project/options' && req.method === 'POST') return sendJson(res, 200, store.setOptions(args));
+          if (p === '/api/backups' && req.method === 'GET') return sendJson(res, 200, store.backups());
+          if (p === '/api/backups/now' && req.method === 'POST') return sendJson(res, 200, { backup: store.backup(), project: store.status() });
+          if (p === '/api/backups/restore' && req.method === 'POST') return sendJson(res, 200, store.restore(args.show, args.file));
+        } catch (err) {
+          const code = err.code === 'EXISTS' ? 409 : err.code === 'NOT_FOUND' ? 404 : 400;
+          return sendJson(res, code, { error: err.message, code: err.code || 'ERROR' });
+        }
       }
       if (p === '/api/update' && req.method === 'GET') {
         try { return sendJson(res, 200, await checkForUpdate(url.searchParams.has('force'))); }
@@ -278,11 +298,12 @@ function startServer(opts = {}) {
     server.listen(PORT, HOST, () => {
       const port = server.address().port;
       resolve({
-        port, server, sacn, artnet, mediaDir: MEDIA_DIR, dataDir: DATA_DIR,
+        port, server, sacn, artnet, store, mediaDir: MEDIA_DIR, dataDir: DATA_DIR,
         close: () => {
           if (closing) return;
           closing = true;
           clearInterval(statusTimer);
+          clearInterval(backupTimer);
           for (const c of clients) c.close();
           clients.clear();
           sacn.close(); sacnIn.close(); artnet.close();

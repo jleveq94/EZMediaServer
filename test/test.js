@@ -205,6 +205,87 @@ async function test(name, fn) {
     assert.strictEqual(C.CONTROL_CHANNEL_COUNT, 11);
   });
 
+  console.log('Show files');
+  {
+    const fs = require('fs'), os = require('os');
+    const { ShowStore, cleanShowName } = require('../lib/showstore');
+    const fresh = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'ez-store-')); let t = 1_000_000; const st = new ShowStore(d, { now: () => t }); return { d, st, advance: (ms) => { t += ms; } }; };
+    const showJson = (n) => JSON.stringify({ clips: [], fixtures: [], n });
+    await test('show names are safe file names', () => {
+      assert.strictEqual(cleanShowName('  Sunday / Service: 9am  '), 'Sunday Service 9am');
+      assert.strictEqual(cleanShowName('../../etc'), 'etc');
+      assert.strictEqual(cleanShowName('Easter.json'), 'Easter');
+      assert.strictEqual(cleanShowName('...'), '');
+    });
+    await test('auto save writes the named show; with it off, changes wait for Save', () => {
+      const { d, st } = fresh();
+      st.writeWorking(showJson(1));
+      assert.strictEqual(st.status().name, null);
+      assert.strictEqual(st.status().dirty, true);                    // untitled: never saved
+      assert.throws(() => st.save(), (e) => e.code === 'NEEDS_NAME');
+      st.save('Sunday Service');
+      assert.strictEqual(fs.readFileSync(path.join(d, 'Shows', 'Sunday Service.json'), 'utf8'), showJson(1));
+      st.writeWorking(showJson(2));                                    // auto save is on by default
+      assert.strictEqual(fs.readFileSync(path.join(d, 'Shows', 'Sunday Service.json'), 'utf8'), showJson(2));
+      assert.strictEqual(st.status().dirty, false);
+      st.setOptions({ autosave: false });
+      st.writeWorking(showJson(3));
+      assert.strictEqual(st.status().dirty, true);
+      assert.strictEqual(fs.readFileSync(path.join(d, 'Shows', 'Sunday Service.json'), 'utf8'), showJson(2));
+      st.writeWorking(showJson(3), { baseline: true });
+      assert.strictEqual(st.status().dirty, true);                    // a baseline write keeps it unsaved
+      st.save();
+      assert.strictEqual(fs.readFileSync(path.join(d, 'Shows', 'Sunday Service.json'), 'utf8'), showJson(3));
+      assert.strictEqual(st.status().dirty, false);
+      // the state survives a restart
+      const again = new ShowStore(d);
+      assert.strictEqual(again.status().name, 'Sunday Service');
+      assert.strictEqual(again.status().autosave, false);
+    });
+    await test('save as will not replace another show unless asked', () => {
+      const { st } = fresh();
+      st.writeWorking(showJson(1)); st.save('A');
+      st.writeWorking(showJson(2)); st.save('B');
+      assert.throws(() => st.save('A'), (e) => e.code === 'EXISTS');
+      st.save('A', { overwrite: true });
+      assert.deepStrictEqual(st.list().map((x) => x.name).sort(), ['A', 'B']);
+    });
+    await test('open loads another show and backs up unsaved changes first', () => {
+      const { st } = fresh();
+      st.writeWorking(showJson(1)); st.save('A');
+      st.newShow(); st.writeWorking(showJson(2)); st.save('B');
+      assert.strictEqual(st.backups().length, 0);                     // A was saved, so nothing to back up
+      st.setOptions({ autosave: false });
+      st.writeWorking(showJson(99));                                   // unsaved change in B
+      const r = st.open('A');
+      assert.strictEqual(r.show.n, 1);
+      assert.strictEqual(st.status().name, 'A');
+      assert.strictEqual(st.status().dirty, false);
+      const b = st.backups();
+      assert.strictEqual(b.length, 1);
+      assert.strictEqual(b[0].show, 'B');
+      assert.throws(() => st.open('Nope'), (e) => e.code === 'NOT_FOUND');
+      // restoring that backup brings the change back, unsaved, into B
+      const rr = st.restore(b[0].show, b[0].file);
+      assert.strictEqual(rr.show.n, 99);
+      assert.strictEqual(st.status().name, 'B');
+      assert.strictEqual(st.status().dirty, true);
+      assert.throws(() => st.restore('B', '../show.json'), (e) => e.code === 'NOT_FOUND');
+    });
+    await test('a backup every 10 minutes, only when something changed', () => {
+      const { st, advance } = fresh();
+      st.writeWorking(showJson(1)); st.save('Christmas');
+      advance(9 * 60000); assert.strictEqual(st.tick(), null);         // not due yet
+      advance(60000); assert.ok(st.tick());                            // 10 minutes: backup
+      advance(10 * 60000); assert.strictEqual(st.tick(), null);       // nothing changed since
+      st.writeWorking(showJson(2));
+      advance(10 * 60000); assert.ok(st.tick());
+      assert.strictEqual(st.backups().filter((b) => b.show === 'Christmas').length, 2);
+      st.setOptions({ backupMinutes: 0 });
+      st.writeWorking(showJson(3)); advance(60 * 60000); assert.strictEqual(st.tick(), null);
+    });
+  }
+
   console.log('BPM effects');
   const E = await import(pathToFileURL(path.join(__dirname, '../public/js/engine.js')).href);
   await test('inverse ramp snaps on at the beat and fades out', () => {

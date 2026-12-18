@@ -92,14 +92,24 @@ function defaultShow() {
 }
 
 let show = defaultShow();
+// Every change goes to the server's working copy a moment later (so nothing is lost). With auto save
+// on, the server also writes it into the named show file; otherwise the show shows "Unsaved changes".
 let saveTimer = null;
+let project = null;       // { name, autosave, backupMinutes, dirty, savedAt, backedUpAt }
+let baselineNext = false; // the next write only stores a show that was just loaded (not a change)
 function save() {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(async () => {
-    try {
-      await fetch('/api/show', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(show) });
-    } catch (e) { toast('Could not save show – is the server running?'); }
-  }, 400);
+  saveTimer = setTimeout(flushSave, 400);
+  if (project?.autosave && project.name) setProjectState('Saving…');
+}
+async function flushSave() {
+  clearTimeout(saveTimer); saveTimer = null;
+  const baseline = baselineNext; baselineNext = false;
+  try {
+    const r = await fetch('/api/show' + (baseline ? '?baseline=1' : ''), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(show) });
+    const j = await r.json();
+    if (j.project) setProject(j.project);
+  } catch (e) { toast('Could not save show – is the server running?'); }
 }
 
 // ---------------------------------------------------------------- engine
@@ -2264,7 +2274,8 @@ async function loadInterfaces() {
   } catch (e) { /* server down */ }
 }
 $('#btnExport').onclick = () => {
-  const a = h('a', { href: URL.createObjectURL(new Blob([JSON.stringify(show, null, 2)], { type: 'application/json' })), download: `ez-show-${new Date().toISOString().slice(0, 10)}.json` });
+  const name = project?.name || `ez-show-${new Date().toISOString().slice(0, 10)}`;
+  const a = h('a', { href: URL.createObjectURL(new Blob([JSON.stringify(show, null, 2)], { type: 'application/json' })), download: `${name}.json` });
   a.click();
 };
 $('#importFile').onchange = async (e) => {
@@ -2272,13 +2283,174 @@ $('#importFile').onchange = async (e) => {
   try {
     const data = JSON.parse(await file.text());
     if (!data.clips || !data.fixtures) throw new Error('not an EZ Media Server show file');
-    loadShow(data); save(); toast('Show imported');
+    await flushSave();
+    setProject(await postJson('/api/project/new'));
+    loadShow(data); save();
+    toast('Show imported');
+    await cmdSaveAs(file.name.replace(/\.json$/i, ''));
   } catch (err) { toast('Import failed: ' + err.message, 4000); }
   e.target.value = '';
 };
-$('#btnNewShow').onclick = () => {
-  if (!confirm('Start a new show? This removes all clips and fixtures (media files stay on disk). Export first if you want a backup.')) return;
-  loadShow(defaultShow()); save(); toast('New show started');
+
+// ================================================================ SHOW FILES (save, save as, open, backups)
+async function postJson(url, args = {}) {
+  const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(args) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw Object.assign(new Error(j.error || 'Something went wrong'), { code: j.code });
+  return j;
+}
+function whenText(ms) {
+  if (!ms) return '';
+  const d = new Date(ms), today = new Date().toDateString() === d.toDateString();
+  const time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  return today ? time : `${d.toLocaleDateString([], { month: 'short', day: 'numeric', year: d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' })} ${time}`;
+}
+function setProjectState(text) { const el = $('#projectState'); if (el) el.textContent = text; }
+function setProject(p) {
+  project = p;
+  const name = p.name || 'Untitled';
+  const unsaved = p.name && p.dirty;
+  $('#projectName').textContent = name;
+  setProjectState(!p.name ? 'Not saved yet' : p.dirty ? '● Unsaved changes' : `${p.autosave ? 'Auto-saved' : 'Saved'} ${whenText(p.savedAt)}`);
+  $('#projectChip').classList.toggle('dirty', !p.name || !!p.dirty);
+  $('#projectChip').title = `${name} – click for Save, Save As, Open and Backups`;
+  document.title = `${name}${unsaved ? ' •' : ''} – EZ Media Server`;
+  $('#autosave').checked = !!p.autosave;
+  $('#backupMinutes').value = String(p.backupMinutes);
+  $('#showFileName').textContent = name;
+  $('#showFileState').textContent = !p.name ? 'not saved yet – use Save As to name it'
+    : p.dirty ? 'unsaved changes' : `saved ${whenText(p.savedAt)}`;
+  $('#lastBackup').textContent = p.backedUpAt ? `Last backup: ${whenText(p.backedUpAt)}` : 'No backup yet';
+}
+
+async function cmdSave() {
+  if (!project?.name) return cmdSaveAs();
+  await flushSave();
+  try { setProject(await postJson('/api/project/save')); toast(`Saved “${project.name}”`); }
+  catch (e) { toast('Save failed: ' + e.message, 4000); }
+}
+async function cmdSaveAs(suggested) {
+  const name = await promptText('Save Show As', 'Show name (e.g. Sunday Service, Christmas 2026)', typeof suggested === 'string' ? suggested : project?.name || '');
+  if (!name) return;
+  await flushSave();
+  try {
+    const taken = (await (await fetch('/api/projects')).json()).some((s) => s.name.toLowerCase() === name.toLowerCase());
+    const same = project?.name && project.name.toLowerCase() === name.toLowerCase();
+    if (taken && !same && !confirm(`A show called "${name}" already exists. Replace it with this one?`)) return;
+    setProject(await postJson('/api/project/save', { name, overwrite: true }));
+    toast(`Saved as “${project.name}”`);
+  } catch (e) { toast('Save failed: ' + e.message, 4000); }
+}
+async function cmdOpen() {
+  let list = [];
+  try { list = await (await fetch('/api/projects')).json(); } catch (e) { return toast('Could not reach the server'); }
+  const unsaved = !project?.name || project.dirty;
+  const body = h('div', { class: 'file-list' },
+    unsaved ? h('p', { class: 'hint' }, `“${project?.name || 'Untitled'}” has unsaved changes. If you open another show they are kept in Backups.`) : null,
+    list.length ? list.map((s) => h('div', { class: 'file-row' + (s.name === project?.name ? ' current' : '') },
+      h('span', { class: 'file-name' }, s.name, s.name === project?.name ? h('small', {}, ' (open now)') : null),
+      h('span', { class: 'file-when' }, whenText(s.modified)),
+      h('button', { class: 'primary', onclick: () => openShow(s.name) }, 'Open')))
+      : h('p', { class: 'hint' }, 'No saved shows yet. Use Save As to save this one.'));
+  const buttons = [{ label: 'Close', value: null }];
+  if (window.ezNative?.isApp) buttons.unshift({ label: '📂 Shows folder', value: 'folder' });
+  if (await openDialog('Open Show', body, buttons) === 'folder') window.ezNative.openFolder('shows');
+}
+async function openShow(name) {
+  await flushSave();
+  try {
+    const r = await postJson('/api/project/open', { name });
+    closeDialog();
+    baselineNext = true;
+    loadShow(r.show);
+    setProject(r.status);
+    toast(`Opened “${name}”`);
+  } catch (e) { toast('Open failed: ' + e.message, 4000); }
+}
+async function cmdNew() {
+  const unsaved = !project?.name || project.dirty;
+  if (!confirm(`Start a new, empty show?${unsaved ? ' Unsaved changes are kept in Backups.' : ''} Media files stay on disk.`)) return;
+  await flushSave();
+  try {
+    setProject(await postJson('/api/project/new'));
+    loadShow(defaultShow()); save();
+    toast('New show started – use Save As to name it');
+  } catch (e) { toast(e.message, 4000); }
+}
+async function cmdBackups() {
+  let list = [];
+  try { list = await (await fetch('/api/backups')).json(); } catch (e) { return toast('Could not reach the server'); }
+  const mine = project?.name || 'Untitled';
+  list.sort((a, b) => (b.show === mine) - (a.show === mine) || b.time - a.time);
+  const every = project?.backupMinutes ? `A backup is made every ${project.backupMinutes} minutes while the show changes` : 'Timed backups are off (Settings → Show File)';
+  const body = h('div', { class: 'file-list' },
+    h('p', { class: 'hint' }, `${every}, and before opening another show or starting a new one. The newest 50 per show are kept. Restoring loads the backup; Save puts it back into its show.`),
+    list.length ? list.slice(0, 150).map((b) => h('div', { class: 'file-row' + (b.show === mine ? ' current' : '') },
+      h('span', { class: 'file-name' }, b.show),
+      h('span', { class: 'file-when' }, whenText(b.time)),
+      h('button', { onclick: () => restoreBackup(b) }, 'Restore')))
+      : h('p', { class: 'hint' }, 'No backups yet.'));
+  const buttons = [{ label: 'Back up now', value: 'now' }, { label: 'Close', value: null }];
+  if (window.ezNative?.isApp) buttons.unshift({ label: '📂 Backups folder', value: 'folder' });
+  const v = await openDialog('Backups', body, buttons);
+  if (v === 'folder') window.ezNative.openFolder('backups');
+  if (v === 'now') {
+    await flushSave();
+    try { const r = await postJson('/api/backups/now'); setProject(r.project); toast('Backup made'); } catch (e) { toast(e.message, 4000); }
+  }
+}
+async function restoreBackup(b) {
+  if (!confirm(`Load the backup of “${b.show}” from ${whenText(b.time)}? What is open now is backed up first.`)) return;
+  await flushSave();
+  try {
+    const r = await postJson('/api/backups/restore', { show: b.show, file: b.file });
+    closeDialog();
+    baselineNext = true;
+    loadShow(r.show);
+    setProject(r.status);
+    toast(r.status.name ? 'Backup loaded – Save to keep it in the show' : 'Backup loaded – use Save As to name it', 4000);
+  } catch (e) { toast('Restore failed: ' + e.message, 4000); }
+}
+async function cmdFileMenu() {
+  const p = project || {};
+  const v = await openDialog(p.name || 'Untitled', h('div', {},
+    h('p', { class: 'hint' }, !p.name ? 'This show has not been saved under a name yet.' : p.dirty ? 'This show has unsaved changes.' : `Saved ${whenText(p.savedAt)}.`,
+      ` Auto save is ${p.autosave ? 'on' : 'off'}; backups ${p.backupMinutes ? `every ${p.backupMinutes} minutes` : 'are off'} (Settings → Show File).`)),
+  [{ label: 'New', value: 'new' }, { label: 'Open…', value: 'open' }, { label: 'Backups…', value: 'backups' },
+    { label: 'Save As…', value: 'saveAs' }, { label: 'Save', value: 'save', class: 'primary' }]);
+  if (v) runFileCommand(v);
+}
+let lastFileCmd = { cmd: '', at: 0 };
+function runFileCommand(cmd) {
+  const now = performance.now();
+  if (lastFileCmd.cmd === cmd && now - lastFileCmd.at < 400) return; // menu shortcut and page shortcut together
+  lastFileCmd = { cmd, at: now };
+  ({ save: cmdSave, saveAs: cmdSaveAs, open: cmdOpen, new: cmdNew, backups: cmdBackups })[cmd]?.();
+}
+window.ezNative?.onMenu?.((cmd) => { if (!dialogStack.length) runFileCommand(cmd); });
+document.addEventListener('keydown', (e) => {
+  if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
+  const k = e.key.toLowerCase();
+  const cmd = k === 's' ? (e.shiftKey ? 'saveAs' : 'save') : k === 'o' && !e.shiftKey ? 'open' : null;
+  if (!cmd) return;
+  e.preventDefault();
+  if (!dialogStack.length) runFileCommand(cmd);
+}, true);
+$('#projectChip').onclick = cmdFileMenu;
+$('#btnSave').onclick = cmdSave;
+$('#btnSaveAs').onclick = () => cmdSaveAs();
+$('#btnOpenShow').onclick = cmdOpen;
+$('#btnBackups').onclick = cmdBackups;
+$('#btnNewShow').onclick = cmdNew;
+$('#autosave').onchange = async (e) => {
+  const autosave = e.target.checked; // read first: a save that finishes meanwhile redraws the checkbox
+  await flushSave();
+  try { setProject(await postJson('/api/project/options', { autosave })); toast(autosave ? 'Auto save on' : 'Auto save off – use Save (⌘S) to save changes'); }
+  catch (err) { toast(err.message); }
+};
+$('#backupMinutes').onchange = async (e) => {
+  const backupMinutes = Number(e.target.value);
+  try { setProject(await postJson('/api/project/options', { backupMinutes })); } catch (err) { toast(err.message); }
 };
 
 // ================================================================ OUTPUT WINDOW
@@ -2457,9 +2629,14 @@ function loadShow(data) {
 
 (async function init() {
   let data = null;
-  try { data = await (await fetch('/api/show')).json(); } catch (e) { toast('Could not reach the server'); }
+  try {
+    data = await (await fetch('/api/show')).json();
+    setProject(await (await fetch('/api/project')).json());
+  } catch (e) { toast('Could not reach the server'); }
+  baselineNext = !!data; // tidying up the loaded show is not a change
   loadShow(data || defaultShow());
   if (!data) save();
+  setInterval(() => project && setProject(project), 60000); // keeps "Saved 10:42" and the date current
   connect();
   requestAnimationFrame(drawFrame);
   setTimeout(quietUpdateCheck, 4000); // shows a small badge if a newer version is out

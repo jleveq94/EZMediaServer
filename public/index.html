@@ -11,6 +11,7 @@
 <body>
   <header class="topbar">
     <div class="brand"><span class="logo">EZ</span> Media Server</div>
+    <button id="projectChip" class="project-chip" title="Save, Save As, Open and Backups"><span class="pc-icon">📄</span><span class="pc-text"><span id="projectName">Untitled</span><small id="projectState">Not saved yet</small></span></button>
     <nav class="tabs">
       <button data-tab="show" class="active">▶ Show</button>
       <button data-tab="map">💡 Fixtures &amp; Mapping</button>
@@ -203,11 +204,26 @@
         </div>
         <div class="panel">
           <h3>Show File</h3>
-          <p class="hint">Your show saves automatically. Use these to back it up or move it to another computer.</p>
+          <p>Open: <b id="showFileName">Untitled</b> <span class="hint" id="showFileState"></span></p>
+          <div class="row">
+            <button id="btnSave" class="primary" title="⌘S">💾 Save</button>
+            <button id="btnSaveAs" title="⇧⌘S">Save As…</button>
+            <button id="btnOpenShow" title="⌘O">📂 Open…</button>
+            <button id="btnNewShow" class="danger">New Show</button>
+          </div>
+          <label class="check"><input type="checkbox" id="autosave"> Auto save: every change is saved into the show straight away</label>
+          <div class="row backup-row">
+            <label>Backup
+              <select id="backupMinutes">
+                <option value="0">Off</option><option value="5">Every 5 minutes</option><option value="10">Every 10 minutes</option>
+                <option value="15">Every 15 minutes</option><option value="30">Every 30 minutes</option><option value="60">Every hour</option>
+              </select></label>
+            <button id="btnBackups">🕘 Backups…</button>
+          </div>
+          <p class="hint"><span id="lastBackup"></span>. Backups are only made when something changed. Even with auto save off, nothing is lost if the Mac shuts down: the app reopens with your unsaved changes.</p>
           <div class="row">
             <button id="btnExport">⬇ Export Show</button>
             <label class="button">⬆ Import Show<input type="file" id="importFile" accept=".json" hidden></label>
-            <button id="btnNewShow" class="danger">New Show</button>
           </div>
           <div class="row">
             <button id="btnMediaFolder">📂 Media Folder</button>

@@ -66,6 +66,9 @@ function outputWindowOptions(displayId) {
   };
 }
 
+// File menu commands are carried out by the page (it holds the show).
+function menuCommand(cmd) { if (mainWindow) mainWindow.webContents.send('ez:menu', cmd); }
+
 function buildMenu() {
   const isMac = process.platform === 'darwin';
   const template = [
@@ -81,6 +84,13 @@ function buildMenu() {
     {
       label: 'File',
       submenu: [
+        { label: 'New Show', accelerator: 'CmdOrCtrl+N', click: () => menuCommand('new') },
+        { label: 'Open Show…', accelerator: 'CmdOrCtrl+O', click: () => menuCommand('open') },
+        { type: 'separator' },
+        { label: 'Save', accelerator: 'CmdOrCtrl+S', click: () => menuCommand('save') },
+        { label: 'Save As…', accelerator: 'Shift+CmdOrCtrl+S', click: () => menuCommand('saveAs') },
+        { label: 'Backups…', click: () => menuCommand('backups') },
+        { type: 'separator' },
         { label: 'Open Media Folder', click: () => shell.openPath(srv.mediaDir) },
         { label: 'Open Show Folder', click: () => shell.openPath(srv.dataDir) },
         ...(isMac ? [] : [{ label: 'Check for Updates…', click: () => mainWindow && mainWindow.webContents.send('ez:checkForUpdates') }]),
@@ -178,7 +188,8 @@ async function createWindow() {
 
 ipcMain.handle('ez:displays', () => displaysInfo());
 ipcMain.handle('ez:folders', () => ({ media: srv.mediaDir, show: srv.dataDir }));
-ipcMain.handle('ez:openFolder', (e, which) => shell.openPath(which === 'media' ? srv.mediaDir : srv.dataDir));
+ipcMain.handle('ez:openFolder', (e, which) => shell.openPath(
+  which === 'media' ? srv.mediaDir : which === 'shows' ? srv.store.showsDir : which === 'backups' ? srv.store.backupsDir : srv.dataDir));
 
 app.whenReady().then(() => {
   // Stop macOS App Nap / sleep from slowing the show down.

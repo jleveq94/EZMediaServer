@@ -256,3 +256,17 @@ button.on { border-color: #ffcf4a; color: #ffcf4a; }
 #tab-stage.fullscreen { position: fixed; inset: 0; z-index: 40; background: var(--bg); padding: 12px 14px; display: flex !important; flex-direction: column; }
 #tab-stage.fullscreen .stage-layout { flex: 1 1 auto; height: auto; min-height: 0; }
 #tab-stage.fullscreen #stageHint { display: none; }
+/* show file: name in the top bar, open/backups lists */
+.project-chip { display: flex; align-items: center; gap: 8px; max-width: 260px; padding: 4px 10px; text-align: left; background: transparent; border-color: var(--line); }
+.project-chip .pc-text { display: flex; flex-direction: column; min-width: 0; line-height: 1.15; }
+.project-chip #projectName { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-chip small { font-size: 11px; color: var(--muted); white-space: nowrap; }
+.project-chip.dirty small { color: #ffcf4a; }
+.file-list { display: flex; flex-direction: column; gap: 6px; max-height: 60vh; overflow: auto; }
+.file-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 12px; align-items: center; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel2); }
+.file-row.current { border-color: #4a8cff; }
+.file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.file-name small { font-weight: 400; color: var(--muted); }
+.file-when { color: var(--muted); font-size: 13px; white-space: nowrap; }
+.backup-row { align-items: flex-end; }
+@media (max-width: 1250px) { .project-chip { max-width: 170px; } }

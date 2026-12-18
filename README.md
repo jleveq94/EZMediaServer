@@ -10,7 +10,8 @@ It also feeds your **LED wall / projector** through a full-screen output, and sh
 - **See it before Sunday**: the 3D Stage View shows your stage with every fixture lit by the media.
 - **Layers**: e.g. a background on the LED wall while the pixel sticks run their own look.
 - **Run it from LightKey**: LightKey cues can trigger clips, fade layers and set the master over sACN.
-- **Saves automatically**: clips, fixtures and settings are kept in `~/Documents/EZ Media Server`.
+- **Named shows with auto save and backups**: Save, Save As and Open shows (e.g. one per service), auto save, and a backup
+  every 10 minutes. Everything is kept in `~/Documents/EZ Media Server`.
 
 ---
 
@@ -290,6 +291,29 @@ Click **🖥 Output Window**. In the Mac app it opens **full screen on the exter
 Settings → *Output Window screen*). Set **Output resolution** to 1920 × 1080 for an LED wall processor.
 Add a **Video Screen** fixture to see the wall in the Stage View.
 
+## 6. Saving your show
+
+The name of the open show is at the top left, next to the logo, with whether it's saved (for example *Sunday Service ·
+Auto-saved 10:42*, or *● Unsaved changes*). Click it for Save, Save As, Open and Backups. Everything is also in
+Settings → **Show File**, and in the Mac app's **File** menu.
+
+| | Mac app | Does |
+|---|---|---|
+| **Save** | ⌘S | Saves into the open show. An untitled show asks for a name first. |
+| **Save As…** | ⇧⌘S | Saves under a new name (e.g. *Christmas Eve*) and keeps working on that one. |
+| **Open…** | ⌘O | Lists your saved shows, newest first. |
+| **New Show** | ⌘N | Starts an empty, untitled show. Media files stay on disk. |
+| **Backups…** | | Lists the backups, with **Restore** and **Back up now**. |
+
+- **Auto save** (on by default, Settings → Show File) saves every change into the open show straight away. Turn it off
+  to experiment and save only when you choose; the show then reads *● Unsaved changes* until you press ⌘S.
+- **Nothing is lost if the Mac shuts down**, even with auto save off: the app reopens with your unsaved changes.
+- **Backups:** every 10 minutes (change it, or turn it off, in Settings → Show File) a copy is made if anything changed,
+  and also before you open another show or start a new one with unsaved changes. The newest 50 per show are kept.
+  **Restore** loads one; press **Save** to put it back into its show.
+- Shows are kept in `~/Documents/EZ Media Server/Shows`, backups in `~/Documents/EZ Media Server/Backups/<show name>`.
+  **Export Show** / **Import Show** move a show to another computer.
+
 ---
 
 ## Troubleshooting
@@ -299,6 +323,7 @@ Add a **Video Screen** fixture to see the wall in the Stage View.
 - **Lights flicker between two looks?** LightKey (or a console) is sending the same universe. Separate the universes.
 - **Video won't play:** use MP4 (H.264/HEVC), MOV (H.264/ProRes) or WebM. Convert others with HandBrake (free).
 - **Back up / move:** Settings → **Export Show**, and copy the `Media` folder (Settings → 📂 Media Folder).
+- **Changed something by mistake?** Settings → **🕘 Backups…** and restore one from before.
 
 ## How it works
 

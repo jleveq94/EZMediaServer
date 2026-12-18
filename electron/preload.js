@@ -8,4 +8,5 @@ contextBridge.exposeInMainWorld('ezNative', {
   getFolders: () => ipcRenderer.invoke('ez:folders'),
   openFolder: (which) => ipcRenderer.invoke('ez:openFolder', which),
   onCheckForUpdates: (cb) => ipcRenderer.on('ez:checkForUpdates', () => cb()),
+  onMenu: (cb) => ipcRenderer.on('ez:menu', (e, cmd) => cb(cmd)),
 });
