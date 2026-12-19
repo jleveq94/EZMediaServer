@@ -1,6 +1,6 @@
 {
   "name": "ezmediaserver",
-  "version": "1.4.4",
+  "version": "1.5.0",
   "description": "A simple, church-friendly media server that pixel-maps video, worship backgrounds and live inputs to lights over sACN (E1.31).",
   "main": "electron/main.js",
   "scripts": {

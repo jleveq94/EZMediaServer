@@ -1,5 +1,6 @@
 // EZ Media Server – control page
-import { Engine, GENERATORS, CLIP_FX, clipFadeTime, generatorThumbnail, beatClock, WAVEFORMS, RAMP_DIRECTIONS, RAMP_DEFAULTS, startsOnHit } from './engine.js';
+import { Engine, GENERATORS, CLIP_FX, clipFadeTime, generatorThumbnail, beatClock, WAVEFORMS, RAMP_DIRECTIONS, RAMP_DEFAULTS, startsOnHit,
+  BLEND_MODES, TRANSITIONS, LOOK_KEYS, endMode, TEXT_FONTS } from './engine.js';
 import { CHANNEL_TYPES, computePatch, buildDmx, packUniverses, fixtureCells, cellCount, parseChannels, isDmx } from './mapper.js';
 import { KINDS, BUILTIN_PROFILES, POSITIONS } from './library.js';
 import { Visualizer, AIM_LABELS } from './visualizer.js';
@@ -73,6 +74,8 @@ function defaultShow() {
       fps: 40, fade: 1, master: 100, speed: 100, resolution: '960x540', showOverlay: true,
       stage: { width: 12, depth: 8 }, outputDisplay: '', previewMode: 'video', haze: 60,
       control: { enabled: false, universe: 100, address: 1, cues: false, lead: 0 },
+      osc: { enabled: false, port: 7000 },
+      bpm: 120, notes: '', lightDelay: 0,
       cuelist: null,
     },
     cuelists: [],
@@ -114,6 +117,7 @@ async function flushSave() {
 
 // ---------------------------------------------------------------- engine
 let engine = new Engine(960, 540);
+window.ezEngine = engine; // handy for troubleshooting from the dev tools
 let patchInfo = computePatch([]);
 const identify = new Map();           // fixtureId -> until timestamp
 let lastColors = new Map();
@@ -156,8 +160,9 @@ function connect() {
   ws.onmessage = (e) => {
     try {
       const m = JSON.parse(e.data);
-      if (m.type === 'status') { serverStatus = m; updateStatus(); updateControlStatus(); if (currentTab === 'settings') renderArtnetList(); }
+      if (m.type === 'status') { serverStatus = m; updateStatus(); updateControlStatus(); updateOscStatus(); if (currentTab === 'settings') renderArtnetList(); }
       else if (m.type === 'dmxin') onControlDmx(m);
+      else if (m.type === 'osc') onOsc(m);
     } catch (err) { /* ignore */ }
   };
 }
@@ -165,7 +170,7 @@ function sendConfig() {
   if (!wsOk) return;
   const { routes, sacnDest, artnetDest } = outputRoutes();
   ws.send(JSON.stringify({
-    type: 'config', sacn: { ...show.settings.sacn, destinations: sacnDest }, control: show.settings.control,
+    type: 'config', sacn: { ...show.settings.sacn, destinations: sacnDest }, control: show.settings.control, osc: show.settings.osc,
     routes, artnet: { ...show.settings.artnet, destinations: artnetDest },
   }));
 }
@@ -267,19 +272,39 @@ function tick() {
     });
     lastColors = colors;
     if (universes.size) {
-      if (wsOk && ws.bufferedAmount < 200000) ws.send(packUniverses(universes));
+      sendLights(packUniverses(universes));
       sentEmpty = false;
-    } else if (wsOk && !sentEmpty) { ws.send(new Uint8Array(0)); sentEmpty = true; }
+    } else if (wsOk && !sentEmpty) { sendLights(new Uint8Array(0)); sentEmpty = true; }
     if (vizVisible() && show.fixtures.some((f) => f.type === 'screen')) viz.setScreenAverage(averageImage(img));
     for (const k of samplers.keys()) if (k !== 'all' && !engine.layer(k)) samplers.delete(k);
   } else if (wsOk && !sentEmpty) {
-    ws.send(new Uint8Array(0)); // tells the server to stop sending old universes
+    sendLights(new Uint8Array(0)); // tells the server to stop sending old universes
     sentEmpty = true;
+  }
+  flushLights();
+}
+// Light delay: frames wait this long before going out, so the lights match a slower LED wall.
+const lightQueue = [];
+function sendLights(data) {
+  if ((Number(show.settings.lightDelay) || 0) <= 0) {
+    lightQueue.length = 0;
+    if (wsOk && ws.bufferedAmount < 200000) ws.send(data);
+    return;
+  }
+  lightQueue.push({ at: performance.now(), data });
+  if (lightQueue.length > 120) lightQueue.shift();
+}
+function flushLights() {
+  const d = Number(show.settings.lightDelay) || 0, now = performance.now();
+  while (lightQueue.length && (d <= 0 || lightQueue[0].at <= now - d)) {
+    const { data } = lightQueue.shift();
+    if (wsOk && ws.bufferedAmount < 200000) ws.send(data);
   }
 }
 
 // Screen drawing runs at the display's pace, separately from the light output.
 function drawFrame() {
+  drawBeatLights();
   if (currentTab === 'show' && show.settings.previewMode !== 'stage') drawPreview($('#showPreview'), show.settings.showOverlay, false);
   else if (currentTab === 'map') drawPreview($('#mapCanvas'), true, true);
   if (vizVisible()) viz.render(show.fixtures, lastColors, engine.outputCanvas);
@@ -880,6 +905,7 @@ function clipThumb(clip, el) {
   if (clip.type === 'generator') { el.style.backgroundImage = `url(${generatorThumbnail(clip)})`; return; }
   if (clip.type === 'image') { el.style.backgroundImage = `url("${clip.src}")`; return; }
   if (clip.type === 'camera') { el.textContent = '🎥'; return; }
+  if (clip.type === 'text') { el.textContent = ''; el.append(h('span', { class: 'text-thumb', style: `color:${clip.color || '#fff'};background:${clip.bg && clip.bg !== 'none' ? clip.bg : '#000'}` }, (clip.text || 'Text').split('\n')[0])); return; }
   if (thumbs.has(clip.src)) { el.style.backgroundImage = `url(${thumbs.get(clip.src)})`; return; }
   el.textContent = '🎬';
   const v = document.createElement('video');
@@ -898,7 +924,7 @@ function clipThumb(clip, el) {
   v.addEventListener('error', () => { el.textContent = '⚠'; }, { once: true });
 }
 
-const TYPE_LABEL = { video: 'VIDEO', image: 'IMAGE', camera: 'LIVE IN', generator: 'EFFECT' };
+const TYPE_LABEL = { video: 'VIDEO', image: 'IMAGE', camera: 'LIVE IN', generator: 'EFFECT', text: 'TEXT' };
 
 // ---- layers
 let selectedLayerId = null;
@@ -906,7 +932,10 @@ const layerById = (id) => show.layers.find((l) => l.id === id);
 const clipsIn = (layerId) => show.clips.filter((c) => c.layer === layerId);
 const layerNumber = (l) => show.layers.indexOf(l) + 1; // Layer 1 is the bottom layer
 function syncEngineLayers() {
-  engine.syncLayers(show.layers.map((l) => ({ id: l.id, opacity: (l.opacity ?? 100) / 100, blend: l.blend, output: l.output !== false })));
+  engine.syncLayers(show.layers.map((l) => ({
+    id: l.id, opacity: (l.opacity ?? 100) / 100, blend: l.blend, output: l.output !== false,
+    bypass: l.bypass, solo: l.solo, transition: l.transition, fx: l.fx, fxAmount: l.fxAmount, fxRate: l.fxRate,
+  })));
 }
 function addClipToDeck(clip, layerId = selectedLayerId || show.layers[0].id) {
   clip.layer = layerId;
@@ -932,7 +961,7 @@ function renderDeck() {
     const n = layerNumber(layer);
     const live = engine.liveClip(layer.id);
     const row = h('div', {
-      class: 'layer-row' + (layer.id === selectedLayerId ? ' selected' : ''), 'data-layer': layer.id,
+      class: 'layer-row' + (layer.id === selectedLayerId ? ' selected' : '') + (layer.bypass ? ' bypassed' : ''), 'data-layer': layer.id,
       onclick: () => { if (selectedLayerId !== layer.id) { selectedLayerId = layer.id; renderDeck(); } },
       ondragover: (e) => { if (dragClip) e.preventDefault(); },
       ondrop: (e) => { if (dragClip) { e.preventDefault(); moveClip(dragClip, layer.id, null); dragClip = null; } },
@@ -942,24 +971,38 @@ function renderDeck() {
       oninput: (e) => { layer.opacity = Number(e.target.value); opVal.textContent = layer.opacity + '%'; syncEngineLayers(); save(); },
     });
     const opVal = h('span', { class: 'hint op-val' }, (layer.opacity ?? 100) + '%');
+    const stop = (fn) => (e) => { e.stopPropagation(); fn(); };
+    const toggle = (key, label, title) => h('button', {
+      class: 'mini-toggle ' + key + (layer[key] ? ' on' : ''), title,
+      onclick: stop(() => { layer[key] = !layer[key]; syncEngineLayers(); save(); renderDeck(); }),
+    }, label);
+    const auto = layer.auto?.mode && layer.auto.mode !== 'off';
     const head = h('div', { class: 'layer-head' },
       h('div', { class: 'layer-title' },
-        h('span', { class: 'layer-num', title: 'Layer number (used by sACN control)' }, String(n)),
+        h('span', { class: 'layer-num', title: 'Layer number (used by sACN and OSC control)' }, String(n)),
         h('b', { title: 'Double-click to rename', ondblclick: () => { const v = prompt('Layer name', layer.name); if (v) { layer.name = v.trim(); save(); renderDeck(); renderEditor(); } } }, layer.name)),
-      h('div', { class: 'layer-live' + (live ? ' on' : '') }, live ? live.name : 'empty'),
+      h('div', { class: 'layer-step' },
+        h('button', { title: 'Previous clip on this layer', onclick: stop(() => { stepClip(layer.id, -1); }) }, '◀'),
+        h('button', { title: 'Next clip on this layer', onclick: stop(() => { stepClip(layer.id, 1); }) }, '▶')),
+      h('div', { class: 'layer-live' + (live ? ' on' : '') }, live ? live.name : 'empty', h('span', { class: 'remain', 'data-remain': layer.id })),
       h('label', { class: 'layer-op' }, 'Opacity', opacity, opVal),
-      h('select', { title: 'How this layer mixes with the layers below', onchange: (e) => { layer.blend = e.target.value; syncEngineLayers(); save(); } },
-        [['normal', 'Normal'], ['add', 'Add'], ['screen', 'Screen'], ['multiply', 'Multiply']].map(([v, l]) => h('option', { value: v, selected: (layer.blend || 'normal') === v }, l))),
+      h('select', { title: 'Blend mode: how this layer mixes with the layers below', onchange: (e) => { layer.blend = e.target.value; syncEngineLayers(); save(); } },
+        BLEND_MODES.map(([v, l]) => h('option', { value: v, selected: (layer.blend || 'normal') === v }, l))),
       h('button', {
         class: 'out-toggle' + (layer.output !== false ? ' on' : ''),
         title: 'Show this layer on the Output Window (LED wall / projector). Off = lights only.',
-        onclick: (e) => { e.stopPropagation(); layer.output = layer.output === false; syncEngineLayers(); save(); renderDeck(); },
+        onclick: stop(() => { layer.output = layer.output === false; syncEngineLayers(); save(); renderDeck(); }),
       }, layer.output !== false ? '🖥 On LED wall' : '💡 Lights only'),
+      toggle('bypass', 'B', 'Bypass: hide this layer without stopping its clip'),
+      toggle('solo', 'S', 'Solo: show only this layer (and other soloed layers)'),
+      h('button', { class: 'layer-set' + (auto || (layer.fx && layer.fx !== 'none') || (layer.transition && layer.transition !== 'fade') ? ' on' : ''),
+        title: 'Layer settings: transition, layer effect and autopilot', onclick: stop(() => editLayer(layer)) },
+      auto ? '⚙ Auto' : '⚙'),
       h('div', { class: 'layer-btns' },
-        h('button', { title: 'Fade this layer out', onclick: (e) => { e.stopPropagation(); clearLayer(layer.id); afterLiveChange(); } }, '■'),
-        h('button', { title: 'Move layer up', disabled: n === show.layers.length, onclick: (e) => { e.stopPropagation(); moveLayer(layer, 1); } }, '▲'),
-        h('button', { title: 'Move layer down', disabled: n === 1, onclick: (e) => { e.stopPropagation(); moveLayer(layer, -1); } }, '▼'),
-        h('button', { title: 'Delete layer', class: 'danger', disabled: show.layers.length === 1, onclick: (e) => { e.stopPropagation(); deleteLayer(layer); } }, '✕')));
+        h('button', { title: 'Fade this layer out', onclick: stop(() => { clearLayer(layer.id); afterLiveChange(); }) }, '■'),
+        h('button', { title: 'Move layer up', disabled: n === show.layers.length, onclick: stop(() => moveLayer(layer, 1)) }, '▲'),
+        h('button', { title: 'Move layer down', disabled: n === 1, onclick: stop(() => moveLayer(layer, -1)) }, '▼'),
+        h('button', { title: 'Delete layer', class: 'danger', disabled: show.layers.length === 1, onclick: stop(() => deleteLayer(layer)) }, '✕')));
     const strip = h('div', { class: 'layer-clips' });
     const clips = clipsIn(layer.id);
     if (!clips.length) {
@@ -967,28 +1010,166 @@ function renderDeck() {
         ? 'Empty. Clips on a "Lights only" layer drive fixtures that follow this layer, without showing on the LED wall.'
         : 'Empty. Select this layer, then add clips with the buttons above – or drag clips here.'));
     }
+    const pending = pendingLaunch.get(layer.id)?.clip;
     clips.forEach((clip, i) => {
       const thumb = h('div', { class: 'thumb' });
       clipThumb(clip, thumb);
       const isLive = live && live.id === clip.id;
+      const mode = clip.trigger || 'restart';
       strip.append(h('div', {
-        class: 'clip' + (isLive ? ' live' : ''), draggable: 'true', title: 'Click to go live',
-        onclick: (e) => { e.stopPropagation(); selectedLayerId = layer.id; playClip(clip); },
-        ondragstart: (e) => { dragClip = clip; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', clip.id); },
+        class: 'clip' + (isLive ? ' live' : '') + (pending === clip ? ' pending' : ''), draggable: 'true',
+        title: { restart: 'Click to go live', toggle: 'Click to go live, click again to fade out', flash: 'Hold to show, let go to go back' }[mode] || '',
+        onclick: (e) => { e.stopPropagation(); selectedLayerId = layer.id; if (mode !== 'flash') clickClip(clip); },
+        onpointerdown: (e) => { if (mode === 'flash' && e.button === 0 && !e.target.closest('.edit')) { e.stopPropagation(); selectedLayerId = layer.id; flashOn(clip); } },
+        onpointerup: () => { if (mode === 'flash') flashOff(clip); },
+        onpointerleave: () => { if (mode === 'flash') flashOff(clip); },
+        ondragstart: (e) => { if (mode === 'flash') { e.preventDefault(); return; } dragClip = clip; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', clip.id); },
         ondragover: (e) => { if (dragClip) e.preventDefault(); },
         ondrop: (e) => { if (!dragClip) return; e.preventDefault(); e.stopPropagation(); if (dragClip !== clip) moveClip(dragClip, layer.id, clip); dragClip = null; },
         ondragend: () => { dragClip = null; },
       },
       thumb,
+      clip.label ? h('span', { class: 'label-bar', style: `background:${clip.label}` }) : null,
       h('div', { class: 'name' }, clip.name),
-      h('span', { class: 'badge', title: 'Clip number (keyboard when this layer is selected, and sACN control value)' }, String(i + 1)),
-      h('span', { class: 'type' }, TYPE_LABEL[clip.type] || ''),
-      h('button', { class: 'edit', title: 'Edit clip', onclick: (e) => { e.stopPropagation(); editClip(clip); } }, '✎')));
+      h('span', { class: 'badge', title: 'Clip number (keyboard when this layer is selected, sACN and OSC control value)' }, String(i + 1)),
+      h('span', { class: 'type' }, (mode === 'flash' ? '⚡ ' : mode === 'toggle' ? '⏯ ' : '') + (clip.quantize === 'beat' ? '♩ ' : clip.quantize === 'bar' ? '𝄞 ' : '') + (TYPE_LABEL[clip.type] || '')),
+      h('button', { class: 'edit', title: 'Edit clip', onpointerdown: (e) => e.stopPropagation(), onclick: (e) => { e.stopPropagation(); editClip(clip); } }, '✎')));
     });
     row.append(head, strip);
     deck.append(row);
   }
+  updateRemaining();
   renderCuelist();
+}
+
+// ---- triggering clips (click modes, start on the beat, previous / next, flash)
+const pendingLaunch = new Map(); // layer id -> { timer, clip }: a clip waiting for the next beat or bar
+function clickClip(clip) {
+  if ((clip.trigger || 'restart') === 'toggle' && engine.liveClip(clip.layer)?.id === clip.id && !pendingLaunch.has(clip.layer)) {
+    clearLayer(clip.layer); afterLiveChange(); return;
+  }
+  launchClip(clip);
+}
+// Plays a clip now, or on the next beat / bar of the show BPM when the clip is set to.
+function launchClip(clip) {
+  const p = pendingLaunch.get(clip.layer);
+  if (p) { clearTimeout(p.timer); pendingLaunch.delete(clip.layer); }
+  const per = clip.quantize === 'bar' ? 4 : clip.quantize === 'beat' ? 1 : 0;
+  if (!per) { playClip(clip); return; }
+  const bpm = beatClock.bpm, b = beatClock.beats(bpm);
+  const wait = (Math.ceil(b / per - 0.001) * per - b) * 60000 / bpm;
+  if (wait < 15) { playClip(clip); return; }
+  const timer = setTimeout(() => { pendingLaunch.delete(clip.layer); playClip(clip); ticker.postMessage('now'); }, wait);
+  pendingLaunch.set(clip.layer, { timer, clip });
+  renderDeck();
+}
+function stepClip(layerId, dir, random = false) {
+  const clips = clipsIn(layerId);
+  if (!clips.length) return;
+  const cur = engine.liveClip(layerId);
+  let i = cur ? clips.findIndex((c) => c.id === cur.id) : -1;
+  if (random && clips.length > 1) { let j; do j = Math.floor(Math.random() * clips.length); while (j === i); i = j; }
+  else if (i < 0) i = dir > 0 ? 0 : clips.length - 1;
+  else i = (i + dir + clips.length) % clips.length;
+  launchClip(clips[i]);
+}
+const flashBack = new Map(); // layer id -> the clip that was playing before a flash (or null)
+function flashOn(clip) {
+  if (flashBack.has(clip.layer)) return;
+  flashBack.set(clip.layer, engine.liveClip(clip.layer));
+  engine.play(clip.layer, clip, 0);
+  ticker.postMessage('now'); afterLiveChange();
+}
+function flashOff(clip) {
+  if (!flashBack.has(clip.layer) || engine.liveClip(clip.layer)?.id !== clip.id) { flashBack.delete(clip.layer); return; }
+  const back = flashBack.get(clip.layer);
+  flashBack.delete(clip.layer);
+  if (back) engine.play(clip.layer, back, 0); else engine.clear(clip.layer, 0);
+  ticker.postMessage('now'); afterLiveChange();
+}
+
+// ---- time left on playing videos
+const fmtTime = (s) => { s = Math.ceil(s); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+function updateRemaining() {
+  for (const el of document.querySelectorAll('[data-remain]')) {
+    const r = engine.remaining(el.dataset.remain);
+    const t = r == null ? '' : ` −${fmtTime(r)}`;
+    if (el.textContent !== t) el.textContent = t;
+    el.classList.toggle('soon', r != null && r < 10);
+  }
+}
+setInterval(updateRemaining, 250);
+
+// ---- autopilot: a layer moves on to the next (or a random) clip by itself
+const autoState = new Map(); // layer id -> { clipId, due (ms) or beat (number) }
+engine.onClipEnd = (layerId) => {
+  const layer = layerById(layerId), a = layer?.auto;
+  if (!a || !a.mode || a.mode === 'off' || (a.when || 'end') !== 'end') return;
+  stepClip(layerId, 1, a.mode === 'random');
+  afterLiveChange();
+};
+setInterval(() => {
+  const now = performance.now();
+  for (const layer of show.layers) {
+    const a = layer.auto;
+    if (!a || !a.mode || a.mode === 'off' || (a.when || 'end') === 'end') { autoState.delete(layer.id); continue; }
+    const live = engine.liveClip(layer.id);
+    if (!live) { autoState.delete(layer.id); continue; }
+    const every = Math.max(1, Number(a.every) || 8);
+    const beat = a.when === 'beats' ? Math.floor(beatClock.beats(beatClock.bpm) / every) : 0;
+    const st = autoState.get(layer.id);
+    if (!st || st.clipId !== live.id) { autoState.set(layer.id, { clipId: live.id, due: now + every * 1000, beat }); continue; }
+    if (a.when === 'beats' ? beat > st.beat : now >= st.due) {
+      autoState.delete(layer.id);
+      // straight away on the beat (no extra wait for "start on the next beat")
+      const clips = clipsIn(layer.id);
+      if (clips.length > 1) {
+        let i = clips.findIndex((c) => c.id === live.id);
+        if (a.mode === 'random') { let j; do j = Math.floor(Math.random() * clips.length); while (j === i); i = j; } else i = (i + 1) % clips.length;
+        playClip(clips[i]);
+        ticker.postMessage('now');
+      }
+    }
+  }
+}, 20);
+
+// Layer settings: transition, layer effect, autopilot.
+function editLayer(layer) {
+  const done = () => { syncEngineLayers(); save(); renderDeck(); };
+  const field = (label, input) => h('label', {}, label, input);
+  const select = (value, options, set) => h('select', { onchange: (e) => { set(e.target.value); done(); rebuild(); } },
+    options.map(([v, l]) => h('option', { value: v, selected: String(value) === String(v) }, l)));
+  const body = h('div', { class: 'editor-grid' });
+  body.append(h('h4', { class: 'full editor-section' }, 'Transition'));
+  body.append(h('div', { class: 'full' }, field('When a new clip goes live on this layer', select(layer.transition || 'fade', TRANSITIONS, (v) => { layer.transition = v; }))));
+  body.append(h('p', { class: 'hint full' }, 'The transition takes the clip\'s fade time (or the Fade Time fader). Cut always changes instantly.'));
+
+  body.append(h('h4', { class: 'full editor-section' }, 'Layer effect'));
+  body.append(h('div', { class: 'full' }, field('Effect on everything on this layer', select(layer.fx || 'none', Object.entries(CLIP_FX).map(([k, f]) => [k, f.label]), (v) => { layer.fx = v; }))));
+  const fx = CLIP_FX[layer.fx];
+  const range = (label, key, min, max, step, def, fmt) => {
+    const out = h('span', { class: 'val' }, fmt(layer[key] ?? def));
+    return h('div', { class: 'full' }, field(label, h('span', { class: 'slider-row' }, h('input', { type: 'range', min, max, step, value: layer[key] ?? def,
+      oninput: (e) => { layer[key] = Number(e.target.value); out.textContent = fmt(layer[key]); syncEngineLayers(); save(); } }), out)));
+  };
+  if (fx?.amount) body.append(range(`Effect amount: ${fx.amount}`, 'fxAmount', 0, 100, 1, 50, (v) => v + '%'));
+  if (fx?.speed) body.append(range('Effect speed', 'fxRate', 0.1, 4, 0.05, 1, (v) => Number(v).toFixed(2).replace(/\.?0+$/, '') + '×'));
+
+  body.append(h('h4', { class: 'full editor-section' }, 'Autopilot'));
+  const a = layer.auto || (layer.auto = { mode: 'off', when: 'end', every: 8 });
+  body.append(field('Autopilot', select(a.mode || 'off', [['off', 'Off'], ['next', 'Play the next clip'], ['random', 'Play a random clip']], (v) => { a.mode = v; })));
+  if (a.mode && a.mode !== 'off') {
+    body.append(field('Change', select(a.when || 'end', [['end', 'When the video ends'], ['seconds', 'Every … seconds'], ['beats', 'Every … beats (show BPM)']], (v) => { a.when = v; })));
+    if (a.when === 'seconds' || a.when === 'beats') {
+      body.append(field(a.when === 'beats' ? 'Beats (4 = 1 bar)' : 'Seconds', h('input', { type: 'number', min: 1, max: 3600, step: 1, value: a.every ?? 8,
+        oninput: (e) => { const v = Number(e.target.value); if (v >= 1) { a.every = v; save(); } } })));
+    }
+    body.append(h('p', { class: 'hint full' }, a.when === 'end' || !a.when
+      ? 'Videos on this layer should be set to "Play once" (or loop: the next clip starts each time the video comes round). Colour effects and pictures have no end, so use seconds or beats for those.'
+      : 'Autopilot only runs while a clip is playing on this layer. Start one, and it keeps changing by itself.'));
+  }
+  function rebuild() { closeDialog(); setTimeout(() => editLayer(layer), 0); }
+  openDialog(`Layer ${layerNumber(layer)}: ${layer.name}`, body, [{ label: 'Done', value: null, class: 'primary' }]);
 }
 
 function moveLayer(layer, dir) {
@@ -1209,6 +1390,9 @@ function bindControls() {
   const master = $('#master'), speed = $('#speed'), fade = $('#fade');
   master.value = s.master; speed.value = s.speed; fade.value = Math.round(s.fade * 10);
   $('#showOverlay').checked = s.showOverlay !== false;
+  setBpm(s.bpm ?? 120);
+  $('#showNotes').value = s.notes || '';
+  if (s.notes) $('#notesBox').open = true;
   const upd = () => {
     s.master = Number(master.value); s.speed = Number(speed.value); s.fade = Number(fade.value) / 10;
     refreshControlsUi();
@@ -1226,9 +1410,56 @@ function refreshControlsUi() {
   $('#speedVal').textContent = s.speed + '%';
   $('#fadeVal').textContent = Number(s.fade).toFixed(1) + ' s';
   engine.master = s.master / 100;
+  engine.defaultFade = Number(s.fade);
   engine.setSpeed(s.speed / 100);
 }
 $('#btnClear').onclick = fadeToBlack;
+
+// ---- show BPM (the BPM bar)
+function setBpm(v, keep) {
+  const bpm = Math.round(Math.min(300, Math.max(20, Number(v) || 120)) * 10) / 10;
+  show.settings.bpm = bpm;
+  beatClock.bpm = bpm;
+  if (document.activeElement !== $('#bpm') || !keep) $('#bpm').value = bpm;
+  engine.setSpeed(engine.speed); // videos synced to the beat pick up the new tempo
+  save();
+}
+let taps = [];
+function tapTempo() {
+  const now = performance.now();
+  if (taps.length && now - taps[taps.length - 1] > 2000) taps = [];
+  taps.push(now); taps = taps.slice(-8);
+  beatClock.resync(now);
+  if (taps.length >= 2) setBpm((60000 * (taps.length - 1)) / (now - taps[0]));
+  flashBeat();
+}
+function flashBeat() { $('#btnTap').classList.add('hit'); setTimeout(() => $('#btnTap').classList.remove('hit'), 90); }
+$('#bpm').oninput = (e) => { if (e.target.value !== '' && Number(e.target.value) >= 20) setBpm(e.target.value, true); };
+$('#bpm').onchange = (e) => setBpm(e.target.value);
+$('#btnTap').onclick = tapTempo;
+$('#btnSync').onclick = () => { beatClock.resync(); toast('Synced: this was beat 1'); };
+$('#bpmHalf').onclick = () => setBpm(show.settings.bpm / 2);
+$('#bpmDouble').onclick = () => setBpm(show.settings.bpm * 2);
+let lastBeatShown = -1;
+function drawBeatLights() {
+  const b = beatClock.beats(beatClock.bpm);
+  const n = Math.floor(b), on = b - n < 0.25 ? n % 4 : -1;
+  const key = on === -1 ? -1 : n;
+  if (key === lastBeatShown) return;
+  lastBeatShown = key;
+  const lights = $('#beatLights').children;
+  for (let i = 0; i < lights.length; i++) lights[i].className = i === ((n % 4) + 4) % 4 ? (on >= 0 ? 'on' : 'cur') : '';
+}
+
+// ---- test card, notes, clock
+$('#btnTestCard').onclick = () => {
+  engine.testCard = !engine.testCard;
+  $('#btnTestCard').classList.toggle('on', engine.testCard);
+  toast(engine.testCard ? 'Test card ON – the output and the lights show the test pattern' : 'Test card off');
+};
+$('#showNotes').oninput = (e) => { show.settings.notes = e.target.value; save(); };
+function tickClock() { $('#clock').textContent = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' }); }
+tickClock(); setInterval(tickClock, 1000);
 $('#btnBlackout').onclick = () => setBlackout(!show.settings.blackout);
 
 // ---- adding clips
@@ -1320,10 +1551,10 @@ async function addGenerator() {
     ramp: ['#000000', '#ff3000'],
     strobe: ['#000000', '#ffffff'], lines: ['#001040', '#20c0ff'], checker: ['#000000', '#ff2060'], rings: ['#050015', '#9040ff'],
     radar: ['#000a05', '#30ff80'], scanner: ['#000000', '#ff1010'], iris: ['#000000', '#ffd080'], plasma: ['#0020ff', '#ff00a0'],
-    stars: ['#000008', '#ffffff'], noise: ['#000000', '#c0c0c0'],
+    stars: ['#000008', '#ffffff'], noise: ['#000000', '#c0c0c0'], testcard: ['#000', '#000'],
   };
   for (const [key, g] of Object.entries(GENERATORS)) {
-    const clip = { id: uid(), type: 'generator', name: g.label, generator: key, color1: presets[key][0], color2: presets[key][1], rate: 1, ...(g.bpm ? RAMP_DEFAULTS : {}) };
+    const clip = { id: uid(), type: 'generator', name: g.label, generator: key, color1: presets[key][0], color2: presets[key][1], rate: 1, ...(g.bpm ? { ...RAMP_DEFAULTS, followBpm: true } : {}) };
     grid.append(h('button', {
       type: 'button', onclick: () => { addClipToDeck(clip); closeDialog(); editClip(clip); },
     }, h('img', { src: generatorThumbnail(clip) }), h('span', {}, g.label), h('small', {}, g.desc)));
@@ -1364,8 +1595,12 @@ function bpmControls(clip, body, field, update) {
   const hit = h('label', { class: 'check full', title: 'For cues fired from the lighting console in time with the music' },
     h('input', { type: 'checkbox', checked: clip.hit !== false, onchange: (e) => { clip.hit = e.target.checked; update(); } }),
     ' Start on the hit: when this clip starts it snaps in (no fade) and that moment becomes beat 1');
+  const follow = h('label', { class: 'check full', title: 'Uses the BPM bar in Live Controls, so every clip set like this changes tempo together' },
+    h('input', { type: 'checkbox', checked: !!clip.followBpm, onchange: (e) => { clip.followBpm = e.target.checked; update(); own.style.display = clip.followBpm ? 'none' : ''; } }),
+    ' Follow the show BPM (the BPM bar in Live Controls)');
+  const own = h('div', { class: 'full bpm-row', style: clip.followBpm ? 'display:none' : '' }, field('BPM (this clip only)', bpmInput), tap, sync);
   body.append(
-    h('div', { class: 'full bpm-row' }, field('BPM', bpmInput), tap, sync),
+    follow, own,
     hit,
     field('Beats per cycle', select('beats', [[0.25, '¼ beat'], [0.5, '½ beat'], [1, '1 beat'], [2, '2 beats'], [4, '4 beats (1 bar)'], [8, '8 beats (2 bars)'], [16, '16 beats (4 bars)']])),
     field('Wave', select('wave', Object.entries(WAVEFORMS).map(([k, [l]]) => [k, l]))),
@@ -1378,20 +1613,33 @@ function bpmControls(clip, body, field, update) {
   );
 }
 
+const LABEL_COLORS = ['', '#ef4444', '#f97316', '#eab308', '#22c55e', '#06b6d4', '#3b82f6', '#a855f7', '#ec4899', '#e5e7eb'];
+let copiedLook = null; // a clip's effect, colour and position settings, ready to paste onto another clip
+
 function editClip(clip) {
   const update = () => { engine.refresh(clip); save(); renderDeck(); updateLiveLabel(); };
   const field = (label, input) => h('label', {}, label, input);
   const body = h('div', { class: 'editor-grid' });
+  const section = (title) => body.append(h('h4', { class: 'full editor-section' }, title));
+  const select = (key, options, def, after) => h('select', { onchange: (e) => { const v = e.target.value; clip[key] = v !== '' && !isNaN(v) ? Number(v) : v; update(); after?.(); } },
+    options.map(([v, l]) => h('option', { value: v, selected: String(clip[key] ?? def) === String(v) }, l)));
+  const check = (key, label, def = false, after) => h('label', { class: 'check' },
+    h('input', { type: 'checkbox', checked: clip[key] ?? def, onchange: (e) => { clip[key] = e.target.checked; update(); after?.(); } }), ' ' + label);
   body.append(h('div', { class: 'full' }, field('Name', h('input', { value: clip.name, oninput: (e) => { clip.name = e.target.value; update(); } }))));
+  body.append(h('div', { class: 'full' }, field('Label colour', h('div', { class: 'swatches' }, LABEL_COLORS.map((c) => h('button', {
+    type: 'button', class: 'swatch' + ((clip.label || '') === c ? ' on' : ''), title: c ? 'Label colour' : 'No label', style: c ? `background:${c}` : '',
+    onclick: () => { clip.label = c || undefined; update(); rebuild(); },
+  }, c ? '' : '∅'))))));
   const slider = (label, key, min, max, step, def, fmt) => {
     const val = clip[key] ?? def;
     const out = h('span', { class: 'val' }, fmt(val));
     return h('div', { class: 'full' }, field(label, h('span', { class: 'slider-row' },
-      h('input', { type: 'range', min, max, step, value: val, oninput: (e) => { clip[key] = Number(e.target.value); out.textContent = fmt(clip[key]); update(); },
+      h('input', { type: 'range', min, max, step, value: val, title: 'Double-click to reset', oninput: (e) => { clip[key] = Number(e.target.value); out.textContent = fmt(clip[key]); update(); },
         ondblclick: (e) => { clip[key] = def; e.target.value = def; out.textContent = fmt(def); update(); } }), out)));
   };
   const pct = (v) => Math.round(v) + '%';
   const speedFmt = (v) => Number(v).toFixed(2).replace(/\.?0+$/, '') + '×';
+  const fitSelect = () => field('Fit to output', select('fit', [['cover', 'Fill (crop edges)'], ['contain', 'Fit (show all, black bars)'], ['stretch', 'Stretch']], 'cover'));
   if (clip.type === 'generator') {
     const sel = h('select', { onchange: (e) => { clip.generator = e.target.value; update(); rebuild(); } },
       Object.entries(GENERATORS).map(([k, g]) => h('option', { value: k, selected: k === clip.generator }, g.label)));
@@ -1403,22 +1651,65 @@ function editClip(clip) {
     if (g.bpm) bpmControls(clip, body, field, update);
     else body.append(slider('Speed', 'rate', 0.1, 4, 0.05, 1, speedFmt));
     if (g.amount) body.append(slider(`Amount: ${g.amount}`, 'amount', 0, 100, 1, 50, pct));
+  } else if (clip.type === 'text') {
+    body.append(h('div', { class: 'full' }, field('Text (Enter for a new line)', h('textarea', { rows: 3, oninput: (e) => { clip.text = e.target.value; update(); } }, clip.text ?? ''))));
+    body.append(field('Font', select('font', [['sans', 'Clean (Helvetica)'], ['serif', 'Classic (Georgia)'], ['rounded', 'Rounded'], ['mono', 'Typewriter']], 'sans')));
+    body.append(h('div', { class: 'check-col' }, check('bold', 'Bold', true), check('shadow', 'Shadow', true)));
+    body.append(slider('Size', 'size', 2, 40, 0.5, 12, (v) => v + '%'));
+    body.append(field('Text colour', h('input', { type: 'color', value: clip.color || '#ffffff', oninput: (e) => { clip.color = e.target.value; update(); } })));
+    const hasBg = clip.bg && clip.bg !== 'none';
+    body.append(field('Background', h('span', { class: 'inline' },
+      h('input', { type: 'checkbox', checked: hasBg, title: 'Fill the background (off = see-through, layers below show)', onchange: (e) => { clip.bg = e.target.checked ? '#000000' : 'none'; update(); rebuild(); } }),
+      hasBg ? h('input', { type: 'color', value: clip.bg, oninput: (e) => { clip.bg = e.target.value; update(); } }) : h('span', { class: 'hint' }, 'see-through'))));
+    body.append(field('Align', select('align', [['center', 'Centre'], ['left', 'Left'], ['right', 'Right']], 'center')));
+    body.append(field('Position', select('valign', [['middle', 'Middle'], ['top', 'Top'], ['bottom', 'Bottom (lower third)']], 'middle')));
   } else {
-    body.append(field('Fit to output', h('select', { onchange: (e) => { clip.fit = e.target.value; update(); } },
-      [['cover', 'Fill (crop edges)'], ['contain', 'Fit (show all, black bars)'], ['stretch', 'Stretch']].map(([v, l]) => h('option', { value: v, selected: clip.fit === v }, l)))));
-    if (clip.type === 'video') body.append(h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: clip.loop !== false, onchange: (e) => { clip.loop = e.target.checked; update(); } }), 'Loop video'));
-    if (clip.type === 'video') body.append(slider('Speed (playback speed of this video)', 'rate', 0.1, 4, 0.05, 1, speedFmt));
+    body.append(fitSelect());
+    if (clip.type === 'video') {
+      body.append(field('When the video ends', select('end', [['loop', 'Loop'], ['fade', 'Play once, then fade out'], ['hold', 'Play once, hold the last frame']], endMode(clip))));
+      body.append(slider('Speed (playback speed of this video)', 'rate', 0.1, 4, 0.05, 1, speedFmt));
+      body.append(field('Sync to the show BPM', select('beatSync', [[0, 'Off'], ...[1, 2, 4, 8, 16, 32, 64].map((n) => [n, `Video lasts ${n} beat${n > 1 ? 's' : ''}${n >= 4 ? ` (${n / 4} bar${n > 4 ? 's' : ''})` : ''}`])], 0)));
+      body.append(h('div', { class: 'check-col' }, check('resume', 'Resume where it left off'), check('sound', 'Play sound', false, rebuild)));
+      if (clip.sound) body.append(slider('Volume', 'volume', 0, 100, 1, 100, pct));
+      section('Trim');
+      const trim = (key, label) => {
+        const inp = h('input', { type: 'number', min: 0, step: 0.1, value: clip[key] || '', placeholder: key === 'inPoint' ? 'start' : 'end',
+          oninput: (e) => { clip[key] = e.target.value === '' ? 0 : Math.max(0, Number(e.target.value)); update(); } });
+        const now = h('button', { type: 'button', title: 'Use the time the video is at now (play the clip first)', onclick: () => {
+          const el = liveVideoEl(clip);
+          if (!el) { toast('Play this clip first'); return; }
+          clip[key] = Math.round(el.currentTime * 10) / 10; inp.value = clip[key]; update();
+        } }, '⏱ Now');
+        return field(label, h('span', { class: 'inline' }, inp, now));
+      };
+      body.append(trim('inPoint', 'Start at (seconds)'), trim('outPoint', 'End at (seconds, empty = the end)'));
+    }
     if (clip.type === 'camera') body.append(h('p', { class: 'hint full' }, 'The input opens when the clip goes live, so the device is free the rest of the time.'));
   }
 
-  // Color: tint any clip
-  body.append(h('h4', { class: 'full editor-section' }, 'Color'));
+  section('Playing');
+  body.append(field('Click', select('trigger', [['restart', 'Go live (click again restarts)'], ['toggle', 'Toggle (click again fades out)'], ['flash', 'Flash (only while held)']], 'restart')));
+  body.append(field('Start', select('quantize', [['', 'Straight away'], ['beat', 'On the next beat'], ['bar', 'On the next bar (4 beats)']], '')));
+  body.append(h('p', { class: 'hint full' }, 'Start on the beat uses the show BPM (keep it in time with Tap or ⟲ Sync). Clips fired by a console, OSC or a cue always start straight away.'));
+
+  section('Position & size');
+  body.append(slider('Left / right', 'posX', -100, 100, 1, 0, (v) => v + '%'));
+  body.append(slider('Down / up', 'posY', -100, 100, 1, 0, (v) => v + '%'));
+  body.append(slider('Size', 'scale', 10, 400, 1, 100, pct));
+  body.append(slider('Rotate', 'rotate', -180, 180, 1, 0, (v) => v + '°'));
+  body.append(h('div', { class: 'check-col full' }, check('flipH', 'Flip left ↔ right'), check('flipV', 'Flip upside down')));
+
+  // Color: adjust and tint any clip
+  section('Color');
+  body.append(slider('Brightness', 'brightness', 0, 200, 1, 100, pct));
+  body.append(slider('Contrast', 'contrast', 0, 200, 1, 100, pct));
+  body.append(slider('Saturation (0 = black & white)', 'saturation', 0, 300, 1, 100, pct));
   body.append(field('Tint color', h('input', { type: 'color', value: clip.tint || '#ff8000', oninput: (e) => { clip.tint = e.target.value; if (!clip.tintAmount) { clip.tintAmount = 100; rebuild(); } update(); } })));
   body.append(h('div', {}));
   body.append(slider('Tint amount (0 = original colors)', 'tintAmount', 0, 100, 1, 0, pct));
 
   // Clip effect, Resolume-style
-  body.append(h('h4', { class: 'full editor-section' }, 'Clip effect'));
+  section('Clip effect');
   const fxSel = h('select', { onchange: (e) => { clip.fx = e.target.value; update(); rebuild(); } },
     Object.entries(CLIP_FX).map(([k, f]) => h('option', { value: k, selected: k === (clip.fx || 'none') }, f.label)));
   body.append(h('div', { class: 'full' }, field('Effect on this clip', fxSel)));
@@ -1427,8 +1718,16 @@ function editClip(clip) {
   if (fx?.speed && clip.type !== 'generator' && clip.type !== 'video') body.append(slider('Effect speed', 'rate', 0.1, 4, 0.05, 1, speedFmt));
   if (fx?.speed && (clip.type === 'generator' || clip.type === 'video')) body.append(h('p', { class: 'hint full' }, 'The effect runs at this clip\'s Speed.'));
 
+  section('Look');
+  body.append(h('div', { class: 'row full' },
+    h('button', { type: 'button', title: 'Copy this clip\'s effect, colour, position and size', onclick: () => {
+      copiedLook = Object.fromEntries(LOOK_KEYS.map((k) => [k, clip[k]])); toast('Look copied – open another clip and Paste look');
+    } }, '⧉ Copy look'),
+    h('button', { type: 'button', disabled: !copiedLook, onclick: () => { Object.assign(clip, structuredClone(copiedLook)); update(); rebuild(); toast('Look pasted'); } }, '📋 Paste look'),
+    h('button', { type: 'button', title: 'Back to the original picture: no effect, tint, colour change or move', onclick: () => { for (const k of LOOK_KEYS) delete clip[k]; update(); rebuild(); } }, '↺ Reset look')));
+
   // Fade time for this clip
-  body.append(h('h4', { class: 'full editor-section' }, 'Fade'));
+  section('Fade');
   const own = clip.fade !== undefined && clip.fade !== null && clip.fade !== '';
   const fadeIn = h('input', { type: 'number', min: 0, max: 60, step: 0.1, value: own ? clip.fade : '', placeholder: `Default (${Number(show.settings.fade).toFixed(1)} s)`, disabled: !own,
     oninput: (e) => { clip.fade = e.target.value === '' ? null : Math.max(0, Number(e.target.value)); update(); } });
@@ -1452,10 +1751,21 @@ function editClip(clip) {
     }
   });
 }
+// The video element of a clip that's playing (for "use the time it's at now").
+function liveVideoEl(clip) {
+  const x = engine.layer(clip.layer)?.live;
+  return x && x.clip.id === clip.id && x.source.el instanceof HTMLVideoElement ? x.source.el : null;
+}
+
+async function addText() {
+  const clip = addClipToDeck({ id: uid(), type: 'text', name: 'Text', text: 'Welcome', size: 12, color: '#ffffff', bg: 'none', font: 'sans', align: 'center', valign: 'middle' });
+  editClip(clip);
+}
 
 $('#btnAddMedia').onclick = mediaLibrary;
 $('#btnAddCamera').onclick = addCamera;
 $('#btnAddGenerator').onclick = addGenerator;
+$('#btnAddText').onclick = addText;
 
 // drag & drop files onto the deck
 const deckEl = $('#deck');
@@ -2199,6 +2509,14 @@ function bindSettings() {
   $('#resolution').onchange = (e) => { s.resolution = e.target.value; applyResolution(); save(); };
   $('#outputDisplay').onchange = (e) => { s.outputDisplay = e.target.value; save(); };
   $('#haze').value = s.haze ?? 60;
+  $('#lightDelay').value = s.lightDelay || 0;
+  $('#lightDelay').onchange = (e) => { s.lightDelay = Math.max(0, Math.min(1000, Math.round(Number(e.target.value) || 0))); e.target.value = s.lightDelay; save(); };
+  const o = s.osc;
+  $('#oscEnabled').checked = !!o.enabled;
+  $('#oscPort').value = o.port || 7000;
+  $('#oscEnabled').onchange = (e) => { o.enabled = e.target.checked; commit(); updateOscStatus(); };
+  $('#oscPort').onchange = (e) => { o.port = Math.max(1024, Math.min(65535, Math.round(Number(e.target.value) || 7000))); e.target.value = o.port; commit(); updateOscStatus(); };
+  renderOscTable();
 }
 async function loadDisplays() {
   if (!window.ezNative) return;
@@ -2515,6 +2833,125 @@ function onControlDmx(m) {
   if (currentTab === 'settings') renderControlMonitor();
 }
 
+// ================================================================ OSC CONTROL INPUT (AbleSet, Ableton, QLab, TouchOSC)
+const OSC_COMMANDS = [
+  ['/ez/cue/go', 'GO: run the next cue of the active cuelist'],
+  ['/ez/cue/back', 'Back one cue'],
+  ['/ez/cue 3', 'Run cue 3 of the active cuelist (also /ez/cue/3)'],
+  ['/ez/cuelist/2/cue/5', 'Run cue 5 of cuelist 2 (also /ez/cuelist/2/cue 5)'],
+  ['/ez/cuelist 2', 'Make cuelist 2 the active one'],
+  ['/ez/layer/1/clip 3', 'Play clip 3 on layer 1; 0 fades the layer out (also /ez/layer/1/clip/3)'],
+  ['/ez/layer/1/clear', 'Fade layer 1 out'],
+  ['/ez/layer/1/next · /prev', 'Next / previous clip on layer 1'],
+  ['/ez/layer/1/opacity 0.5', 'Layer 1 opacity (0–1 or 0–100)'],
+  ['/ez/layer/1/bypass 1 · /solo 1', 'Bypass or solo layer 1 (0 = off)'],
+  ['/ez/clip "Worship Wash"', 'Play the clip with this name'],
+  ['/ez/master 0.8', 'Master intensity (0–1 or 0–100)'],
+  ['/ez/fade 2', 'Fade time in seconds'],
+  ['/ez/speed 1.5', 'Speed (1 = normal, or 10–300 %)'],
+  ['/ez/blackout 1', 'Blackout on (0 = off, no value = toggle)'],
+  ['/ez/fadeblack', 'Fade everything to black'],
+  ['/ez/bpm 128', 'Set the show BPM'],
+  ['/ez/tap · /ez/sync', 'Tap tempo · this moment is beat 1'],
+  ['/ez/testcard 1', 'Test card on (0 = off)'],
+];
+function renderOscTable() {
+  $('#oscTable').replaceChildren(
+    h('thead', {}, h('tr', {}, h('th', {}, 'Send'), h('th', {}, 'Does'))),
+    h('tbody', {}, OSC_COMMANDS.map(([a, d]) => h('tr', {}, h('td', {}, h('code', {}, a)), h('td', {}, d)))));
+}
+function updateOscStatus() {
+  const o = show.settings.osc, st = serverStatus.osc || {};
+  const badge = $('#oscStatus');
+  badge.style.display = o.enabled ? '' : 'none';
+  const recent = st.last && st.last.ago < 5000;
+  badge.className = 'in-badge' + (o.enabled && st.listening ? ' ok' : '');
+  badge.textContent = !o.enabled ? '' : st.error ? '⚠ OSC' : recent ? '⇄ OSC ●' : '⇄ OSC';
+  badge.title = st.error || `Listening for OSC on UDP port ${o.port}`;
+  const el = $('#oscState');
+  if (!el) return;
+  el.className = st.error ? 'error' : st.listening ? 'ok-text' : 'hint';
+  el.textContent = !o.enabled ? 'Off' : st.error ? `⚠ ${st.error}`
+    : st.listening ? `✓ Listening on UDP port ${o.port}${st.last ? ` · last: ${st.last.address} ${(st.last.args || []).join(' ')} from ${st.last.from}` : ' · nothing received yet'}` : 'Starting…';
+}
+// A value from 0–1 or 0–100 as a percentage.
+const pctOf = (v) => { const n = Number(v); if (!Number.isFinite(n)) return null; return Math.round(Math.max(0, Math.min(100, n <= 1 ? n * 100 : n))); };
+const intOf = (v) => { const n = Math.round(Number(v)); return Number.isFinite(n) ? n : null; };
+function onOsc(m) {
+  if (!show.settings.osc.enabled) return;
+  let path = String(m.address || '').toLowerCase().replace(/\/+$/, '');
+  if (path.startsWith('/ez/') || path === '/ez') path = path.slice(3);
+  const seg = path.split('/').filter(Boolean);
+  const args = m.args || [];
+  const a0 = args[0];
+  // Buttons send 1 when pressed and 0 when let go: a trigger ignores the 0.
+  const released = args.length === 1 && (a0 === 0 || a0 === false);
+  const num = (i) => (seg[i] !== undefined && /^\d+$/.test(seg[i]) ? Number(seg[i]) : null);
+  const layerAt = (n) => (n >= 1 ? show.layers[n - 1] : null);
+  const onOff = (cur) => (args.length ? !(a0 === 0 || a0 === false || a0 === '0') : !cur);
+  let live = false, settings = false;
+  const runListCue = (list, n) => { if (list && list.cues[n - 1]) { show.settings.cuelist = list.id; runCue(list, n - 1); live = true; } };
+  switch (seg[0]) {
+    case 'go': if (!released) { cueGo(); live = true; } break;
+    case 'back': if (!released) { cueBack(); live = true; } break;
+    case 'cue': {
+      if (seg[1] === 'go') { if (!released) { cueGo(); live = true; } }
+      else if (seg[1] === 'back') { if (!released) { cueBack(); live = true; } }
+      else if (num(1) != null) { if (!released) runListCue(activeCuelist(), num(1)); }
+      else if (intOf(a0) > 0) runListCue(activeCuelist(), intOf(a0));
+      break;
+    }
+    case 'cuelist': {
+      const list = show.cuelists[(num(1) ?? intOf(a0) ?? 0) - 1];
+      if (!list) break;
+      if (seg[2] === 'cue') { const n = num(3) ?? intOf(a0); if (n > 0 && !(num(3) != null && released)) runListCue(list, n); }
+      else if (seg[2] === 'go') { if (!released) { show.settings.cuelist = list.id; cueGo(); live = true; } }
+      else if (show.settings.cuelist !== list.id) { show.settings.cuelist = list.id; renderCuelist(); settings = true; }
+      break;
+    }
+    case 'layer': {
+      const layer = layerAt(num(1));
+      if (!layer) break;
+      const what = seg[2];
+      if (what === 'clip') {
+        const n = num(3) ?? intOf(a0);
+        if (num(3) != null && released) break;
+        if (n === 0) clearLayer(layer.id);
+        else { const clip = clipsIn(layer.id)[n - 1]; if (clip) engine.play(layer.id, clip, fadeFor(clip)); }
+        live = true;
+      } else if (what === 'clear' || what === 'stop') { if (!released) { clearLayer(layer.id); live = true; } }
+      else if (what === 'next' || what === 'prev') { if (!released) { stepClip(layer.id, what === 'next' ? 1 : -1); live = true; } }
+      else if (what === 'opacity') {
+        const v = pctOf(a0); if (v == null) break;
+        layer.opacity = v; syncEngineLayers(); settings = true;
+        const el = document.querySelector(`[data-layer-op="${layer.id}"]`);
+        if (el) { el.value = v; el.nextSibling.textContent = v + '%'; }
+      } else if (what === 'bypass' || what === 'solo') { layer[what] = onOff(layer[what]); syncEngineLayers(); settings = true; live = true; }
+      break;
+    }
+    case 'clip': {
+      if (released) break;
+      const name = String(a0 ?? seg.slice(1).join('/')).trim().toLowerCase();
+      const clip = show.clips.find((c) => c.name.trim().toLowerCase() === name);
+      if (clip) { engine.play(clip.layer, clip, fadeFor(clip)); live = true; }
+      break;
+    }
+    case 'master': { const v = pctOf(a0); if (v != null) { show.settings.master = v; if (v > 0 && show.settings.blackout) setBlackout(false); refreshControlsUi(); settings = true; } break; }
+    case 'fade': { const v = Number(a0); if (Number.isFinite(v)) { show.settings.fade = Math.max(0, Math.min(10, v)); refreshControlsUi(); settings = true; } break; }
+    case 'speed': { const v = Number(a0); if (Number.isFinite(v)) { show.settings.speed = Math.round(Math.max(10, Math.min(300, v <= 3 ? v * 100 : v))); refreshControlsUi(); settings = true; } break; }
+    case 'blackout': setBlackout(onOff(show.settings.blackout)); break;
+    case 'fadeblack': case 'clear': if (!released) { fadeToBlack(); } break;
+    case 'bpm': { const v = Number(a0); if (v >= 20 && v <= 300) setBpm(v); break; }
+    case 'tap': if (!released) tapTempo(); break;
+    case 'sync': if (!released) beatClock.resync(); break;
+    case 'testcard': { const on = onOff(engine.testCard); if (on !== !!engine.testCard) $('#btnTestCard').click(); break; }
+    default: break;
+  }
+  ticker.postMessage('now'); // send the new look out right away
+  if (live) afterLiveChange();
+  if (settings) save();
+}
+
 function updateControlStatus() {
   const c = show.settings.control;
   const inp = serverStatus.input || {};
@@ -2587,7 +3024,12 @@ function bindControlSettings() {
 // ================================================================ KEYBOARD
 document.addEventListener('keydown', (e) => {
   if (e.target.matches('input, select, textarea') || dialogStack.length) return;
-  if (e.key >= '1' && e.key <= '9') { const c = clipsIn(selectedLayerId)[Number(e.key) - 1]; if (c) playClip(c); }
+  if (e.key >= '1' && e.key <= '9') {
+    const c = clipsIn(selectedLayerId)[Number(e.key) - 1];
+    if (c && c.trigger === 'flash') { if (!e.repeat) flashOn(c); } else if (c && !e.repeat) clickClip(c);
+  }
+  else if ((e.key === 't' || e.key === 'T') && !e.metaKey && !e.ctrlKey) tapTempo();
+  else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && currentTab === 'show') { e.preventDefault(); stepClip(selectedLayerId, e.key === 'ArrowRight' ? 1 : -1); }
   else if (e.key === 'b' || e.key === 'B') setBlackout(!show.settings.blackout);
   else if (e.key === ' ' && currentTab === 'show' && !e.target.matches('button')) { e.preventDefault(); if (e.shiftKey) cueBack(); else cueGo(); }
   else if (e.key === 'Escape' && stageFull) setStageFull(false);   // never fade to black just to leave full screen
@@ -2604,12 +3046,17 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
+document.addEventListener('keyup', (e) => {
+  if (e.key >= '1' && e.key <= '9') { const c = clipsIn(selectedLayerId)[Number(e.key) - 1]; if (c?.trigger === 'flash') flashOff(c); }
+});
+
 // ================================================================ STARTUP
 function loadShow(data) {
   const d = defaultShow();
   show = { ...d, ...data, settings: { ...d.settings, ...(data.settings || {}), sacn: { ...d.settings.sacn, ...(data.settings?.sacn || {}) }, stage: { ...d.settings.stage, ...(data.settings?.stage || {}) } } };
   show.settings.control = { ...d.settings.control, ...(data.settings?.control || {}) };
   show.settings.artnet = { ...d.settings.artnet, ...(data.settings?.artnet || {}) };
+  show.settings.osc = { ...d.settings.osc, ...(data.settings?.osc || {}) };
   show.profiles = show.profiles || [];
   // shows from before layers existed: put every clip on the bottom layer
   if (!Array.isArray(show.layers) || !show.layers.length) show.layers = defaultLayers();

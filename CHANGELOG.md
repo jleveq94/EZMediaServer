@@ -3,6 +3,34 @@
 Each release's notes are taken from this file when the release is built. Add a `## vX.Y.Z` section before publishing a
 new version on GitHub.
 
+## v1.5.0
+
+**Resolume-style features, made simple**
+
+Layers
+- More blend modes: Lighten, Darken, Overlay, Soft Light, Difference, Exclusion, Color Dodge, Color, Hue and Luminosity.
+- **B** bypass and **S** solo buttons, and **◀ ▶** previous / next clip (keys ← →).
+- **⚙ Layer settings:** a transition (Crossfade, Through black, Wipe, Zoom or Cut), a layer effect on everything on
+  the layer, and **Autopilot** (next or random clip when the video ends, every N seconds or every N beats).
+- The time left on a playing video shows next to its name.
+
+Clips
+- New **＋ Text** clips for titles, lyrics and announcements.
+- Videos: **when the video ends** (loop, play once and fade out, or hold the last frame), **trim** start and end,
+  **resume** where it left off, **sound** with volume, and **sync to the show BPM** (the video lasts 1–64 beats).
+- **Click mode:** go live, toggle, or flash (only while held). **Start on the next beat or bar.**
+- **Position & size** (move, size, rotate, flip) and **brightness, contrast, saturation** on every clip.
+- **Label colours**, and **Copy look / Paste look / Reset look**.
+- A **Test Card** colour effect.
+
+Show
+- A **BPM bar** for the whole show: type, Tap (key T), ⟲ Sync, ½, ×2 and beat lights. New Ramp (BPM) clips follow it.
+- **▦ Test Card** button: a test pattern on the output and the lights, for lining up the wall and checking the patch.
+- **Show notes** and a clock.
+- **OSC control input** (Settings → OSC Control Input, port 7000): AbleSet, Ableton, QLab or TouchOSC can run cues,
+  play clips, change layers, master, BPM and more directly, e.g. `/ez/cuelist/1/cue/2` or `/ez/layer/1/clip 3`.
+- **Light delay** (Settings → sACN Output) to line the lights up with a slower LED wall.
+
 ## v1.4.5
 
 **Save, Save As, Open, auto save and backups**

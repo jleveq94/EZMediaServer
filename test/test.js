@@ -330,6 +330,70 @@ async function test(name, fn) {
     assert.strictEqual(E.rampValue({ offset: 0, blocks: 4 }, 0.9, 0), 1); // 0° = all together
   });
 
+  await test('video end modes, show BPM and the new clip settings', () => {
+    assert.strictEqual(E.endMode({}), 'loop');
+    assert.strictEqual(E.endMode({ loop: false }), 'hold');   // shows from before v1.5
+    assert.strictEqual(E.endMode({ loop: false, end: 'fade' }), 'fade');
+    assert.strictEqual(E.endMode({ end: 'nonsense' }), 'loop');
+    E.beatClock.bpm = 90;
+    assert.strictEqual(E.clipBpm({ followBpm: true, bpm: 140 }), 90);
+    assert.strictEqual(E.clipBpm({ bpm: 140 }), 140);
+    E.beatClock.bpm = 120;
+    assert.ok(E.GENERATORS.testcard && E.TEXT_FONTS.sans);
+    assert.ok(E.BLEND_MODES.length >= 10 && E.TRANSITIONS.some(([k]) => k === 'cut'));
+    for (const k of ['posX', 'scale', 'brightness', 'fx', 'tint']) assert.ok(E.LOOK_KEYS.includes(k));
+  });
+
+  console.log('OSC input');
+  const { parseOsc, buildOsc, OscReceiver } = require('../lib/osc');
+  await test('reads OSC messages with ints, floats, strings and true/false', () => {
+    const [m] = parseOsc(buildOsc('/ez/layer/1/clip', [3, 0.5, 'Worship Wash', true]));
+    assert.strictEqual(m.address, '/ez/layer/1/clip');
+    assert.strictEqual(m.args[0], 3);
+    assert.ok(Math.abs(m.args[1] - 0.5) < 1e-6);
+    assert.strictEqual(m.args[2], 'Worship Wash');
+    assert.strictEqual(m.args[3], true);
+    assert.deepStrictEqual(parseOsc(buildOsc('/ez/cue/go')), [{ address: '/ez/cue/go', args: [] }]);
+    // a message with no type tags at all (some old senders)
+    assert.deepStrictEqual(parseOsc(Buffer.from('/ez/go\0\0')), [{ address: '/ez/go', args: [] }]);
+    assert.deepStrictEqual(parseOsc(Buffer.from('junk')), []);
+    assert.deepStrictEqual(parseOsc(Buffer.alloc(0)), []);
+  });
+  await test('reads every message in an OSC bundle', () => {
+    const msgs = [buildOsc('/ez/bpm', [128]), buildOsc('/ez/tap')];
+    const parts = [Buffer.from('#bundle\0'), Buffer.alloc(8)];
+    for (const m of msgs) { const n = Buffer.alloc(4); n.writeInt32BE(m.length); parts.push(n, m); }
+    assert.deepStrictEqual(parseOsc(Buffer.concat(parts)).map((m) => m.address), ['/ez/bpm', '/ez/tap']);
+  });
+  await test('the server hands OSC from the network to the page', async () => {
+    const { startServer } = require('../server.js');
+    const os = require('os'), fs = require('fs');
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ez-osc-'));
+    const srv = await startServer({ port: 0, mediaDir: path.join(tmp, 'm'), dataDir: tmp });
+    try {
+      const port = 17000 + Math.floor(Math.random() * 1000);
+      srv.osc.configure({ enabled: true, port });
+      const got = new Promise((resolve) => srv.osc.once('message', resolve));
+      await new Promise((r) => setTimeout(r, 100));
+      const sock = dgram.createSocket('udp4');
+      await new Promise((r) => sock.send(buildOsc('/ez/cuelist/2/cue/5', [1]), port, '127.0.0.1', r));
+      const m = await Promise.race([got, new Promise((_, rej) => setTimeout(() => rej(new Error('no OSC received')), 2000))]);
+      sock.close();
+      assert.strictEqual(m.address, '/ez/cuelist/2/cue/5');
+      assert.deepStrictEqual(m.args, [1]);
+      assert.strictEqual(srv.osc.status().listening, true);
+      assert.strictEqual(srv.osc.status().count, 1);
+      // a second receiver on the same port reports it instead of crashing
+      const other = new OscReceiver();
+      other.configure({ enabled: true, port });
+      await new Promise((r) => setTimeout(r, 150));
+      assert.match(other.status().error, /already used/);
+      other.close();
+      srv.osc.configure({ enabled: false, port });
+      assert.strictEqual(srv.osc.status().listening, false);
+    } finally { srv.close(); }
+  });
+
   console.log('sACN');
   await test('builds a valid E1.31 data packet', () => {
     const s = new SacnSender();

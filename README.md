@@ -229,7 +229,17 @@ pixel, pars throw coloured beams (adjust **Haze**), and matrices and LED walls s
 The Show tab is a stack of **layers**, top to bottom like Resolume (Layer 1 is the bottom). Each layer plays one clip at a time with its
 own crossfade, then the layers are mixed together:
 
-- **Opacity** and **blend mode** (Normal, Add, Screen, Multiply) for each layer.
+- **Opacity** and **blend mode** for each layer: Normal, Add, Screen, Multiply, Lighten, Darken, Overlay, Soft Light,
+  Difference, Exclusion, Color Dodge, Color, Hue and Luminosity.
+- **B** (bypass) hides a layer without stopping its clip. **S** (solo) shows only that layer (and any other soloed ones).
+- **◀ ▶** play the previous / next clip on the layer (keys **← →** on the selected layer).
+- A playing video shows the **time left** next to its name (yellow in the last 10 seconds).
+- **⚙ Layer settings:**
+  - **Transition:** Crossfade, Through black, Wipe (left → right or bottom → top), Zoom or Cut. It takes the clip's fade time.
+  - **Layer effect:** any clip effect (Hue Shift, Strobe, Mirror, Kaleidoscope, Invert, Black & White, Blur, Pixelate…) on
+    everything on the layer.
+  - **Autopilot:** the layer plays the next (or a random) clip by itself: when the video ends, every so many seconds, or
+    every so many beats of the show BPM. Start one clip, and it keeps going. The ⚙ button reads **⚙ Auto** while it's on.
 - **🖥 On LED wall / 💡 Lights only:** a layer can be left off the Output Window. A new show starts with
   **Background** (on the LED wall) and **Lights only** (not on the wall), so the pixel sticks can run their own look
   without it appearing on the screen.
@@ -242,19 +252,34 @@ own crossfade, then the layers are mixed together:
 - **Clips:** click to go live on their layer with a crossfade (**Fade Time**). Keys **1–9** trigger clips on the selected layer.
   - **＋ Video / Image:** upload MP4/MOV/WebM or images, or drag files onto the clips area (stored in `~/Documents/EZ Media Server/Media`).
   - **＋ Live Input:** cameras and HDMI/SDI capture cards (Blackmagic, Elgato, Magewell…).
+  - **＋ Text:** a title, lyric, welcome or announcement: font, size, colour, bold, shadow, a background colour (or
+    see-through, so it sits over the layers below), left / centre / right, and top / middle / bottom (lower third).
   - **＋ Color Effect:** 20 built-in looks with no media needed: wash, solid, gradient, rainbow, breathe, twinkle,
     chase, rising glow, candle, BPM ramp, strobe, lines, checkerboard, rings, radar sweep, scanner, iris, plasma,
-    starfield and static. Each has its own colors, **Speed** and an **Amount** (bars, density, beam width, … whatever
+    starfield and static, plus a **Test Card**. Each has its own colors, **Speed** and an **Amount** (bars, density, beam width, … whatever
     fits that effect; double-click a slider to reset it).
   - **Every clip** (video, image, live input or effect) has its own settings in its ✎ editor:
+    - **Label colour:** a coloured stripe on the clip, to find it quickly (e.g. red = walk-in, blue = worship).
     - **Speed:** playback speed for videos, animation speed for effects.
-    - **Color:** a tint color and tint amount, which recolor the clip while keeping its light and dark.
+    - **Videos:** **When the video ends**: Loop, Play once then fade out, or Play once and hold the last frame.
+      **Trim** (start / end in seconds, **⏱ Now** takes the time the playing video is at). **Resume where it left off**.
+      **Play sound** with a volume (off by default). **Sync to the show BPM**: the video is sped up or slowed down to
+      last exactly 1–64 beats, so loops stay in time with the song.
+    - **Playing:** **Click** to *Go live* (click again restarts), *Toggle* (click again fades it out) or *Flash* (shows
+      only while you hold the mouse or the number key, then goes back to what was playing). **Start** *straight away*,
+      *on the next beat* or *on the next bar* of the show BPM (the clip blinks orange while it waits). Clips fired by
+      a console, OSC or a cue always start straight away.
+    - **Position & size:** left / right, down / up, size, rotate, and flip.
+    - **Color:** brightness, contrast and saturation, and a tint color and tint amount, which recolor the clip while
+      keeping its light and dark.
     - **Clip effect:** Hue Shift, Hue Cycle, Strobe, Mirror, Kaleidoscope, Invert, Black & White, Blur or
       Pixelate, each with its own amount.
+    - **Look:** **Copy look** / **Paste look** copies the effect, colour, position and size from one clip to another.
+      **Reset look** goes back to the original picture.
     - **Fade:** an own fade time, used when that clip goes live and when it fades out (from the app, a key or
       the console). Clips without one use the Fade Time slider.
-  - **Ramp (BPM)** is a Hog-style tempo effect. Type the song's BPM (or tap it in), press **⟲ Sync** on beat 1, and it
-    stays locked to the song. Settings:
+  - **Ramp (BPM)** is a Hog-style tempo effect. New ramps **follow the show BPM** (the BPM bar); untick that to give a
+    clip its own BPM. Press **⟲ Sync** on beat 1 (or use Start on the hit, below), and it stays locked to the song. Settings:
     - **Wave:** ramp inverse (snap on, fade out), ramp, sine, triangle or step.
     - **Beats per cycle:** ¼ beat up to 4 bars.
     - **Size:** how far it goes from Color 1 to Color 2.
@@ -272,6 +297,13 @@ own crossfade, then the layers are mixed together:
     compensation** under Settings → sACN Control Input in steps of 10–20 ms until they line up.
   - **✎** edits a clip (colours, speed, fit, loop, duplicate, delete). Drag to reorder.
 - **Master Intensity**, **Speed**, **Fade to Black** (Esc) and **Blackout** (B).
+- **BPM bar** (Live Controls): the show's tempo. Type it, **Tap** it (or key **T**), **⟲ Sync** on beat 1, **½** and **×2**.
+  The four lights flash on each beat (red on beat 1). BPM effects that follow the show, clips that start on the beat,
+  autopilot in beats and videos synced to the beat all use it.
+- **▦ Test Card** puts a test pattern (grid, colour bars, coloured corners, the resolution) on the output **and** the
+  lights, over everything, for lining up the LED wall and checking the patch. Press it again to go back.
+- **📝 Show notes** (under Live Controls) for the running order or reminders. They're saved with the show.
+- The clock (top right) shows the time of day.
 
 ### Cuelists
 
@@ -285,11 +317,41 @@ Group looks into **cuelists**, for example one per song or service element, and 
   **Update from live** re-records it from what's playing now, and ↑ ↓ move it.
 - A clip that is already playing when its cue runs keeps playing (it doesn't restart).
 
+### OSC control (AbleSet, Ableton, QLab, TouchOSC)
+
+EZ Media Server can take OSC straight from AbleSet, so the music can fire video and light looks without going through
+the Hog. Turn it on in **Settings → OSC Control Input** (default UDP port **7000**) and send OSC to this Mac's IP address
+(or `127.0.0.1` from the same Mac). The **⇄ OSC** badge at the top turns green, and the Settings panel shows the last
+message received. Numbers start at 1. Values can be 0–1 or 0–100.
+
+| Send | Does |
+|---|---|
+| `/ez/cue/go` · `/ez/cue/back` | GO / back on the active cuelist |
+| `/ez/cue 3` (or `/ez/cue/3`) | Run cue 3 of the active cuelist |
+| `/ez/cuelist/2/cue/5` | Run cue 5 of cuelist 2 |
+| `/ez/cuelist 2` | Make cuelist 2 the active one |
+| `/ez/layer/1/clip 3` (or `/ez/layer/1/clip/3`) | Play clip 3 on layer 1 (`0` fades the layer out) |
+| `/ez/layer/1/clear` · `/next` · `/prev` | Fade out / next / previous clip on layer 1 |
+| `/ez/layer/1/opacity 0.5` | Layer 1 opacity |
+| `/ez/layer/1/bypass 1` · `/solo 1` | Bypass or solo layer 1 (`0` = off) |
+| `/ez/clip "Worship Wash"` | Play the clip with that name |
+| `/ez/master 0.8` · `/ez/fade 2` · `/ez/speed 1.5` | Master, fade time (s), speed |
+| `/ez/blackout 1` · `/ez/fadeblack` | Blackout on/off (no value = toggle), fade everything to black |
+| `/ez/bpm 128` · `/ez/tap` · `/ez/sync` | Set the show BPM, tap tempo, "this moment is beat 1" |
+| `/ez/testcard 1` | Test card on (`0` = off) |
+
+Buttons that send `1` when pressed and `0` when let go only act on the `1`. In AbleSet, add an OSC action to a song's
+section or cue (e.g. `/ez/cuelist/1/cue/2` at the chorus) and point it at this Mac and port. A BPM effect started from
+OSC on the downbeat lands on the beat (Start on the hit), and `/ez/bpm` at the start of each song keeps the show BPM right.
+
 ## 5. LED wall / projector (Output Window)
 
 Click **🖥 Output Window**. In the Mac app it opens **full screen on the external display** automatically (choose which in
 Settings → *Output Window screen*). Set **Output resolution** to 1920 × 1080 for an LED wall processor.
 Add a **Video Screen** fixture to see the wall in the Stage View.
+
+**Light delay** (Settings → sACN Output) holds the light output back by up to 1 second, so the lights change at the same
+moment as an LED wall processor or projector that adds a few frames of delay.
 
 ## 6. Saving your show
 
@@ -371,5 +433,5 @@ Third-party: [three.js](https://threejs.org) (MIT) is bundled in `public/vendor/
 
 ## Ideas for later
 
-Art-Net input, NDI input, setlists/cue lists, MIDI/OSC control (ProPresenter, Stream Deck), per-layer effects,
-audio-reactive effects, and a signed and notarized build (needs an Apple Developer account).
+Art-Net input, NDI / Syphon input, MIDI control (Stream Deck), Ableton Link, audio-reactive effects, multiple output
+screens with slices and warping, and a signed and notarized build (needs an Apple Developer account).
