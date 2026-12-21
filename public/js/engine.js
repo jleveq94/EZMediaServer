@@ -132,7 +132,15 @@ class VideoSource {
     this.cycles = 0;      // times it got to the end (for autopilot "when the clip ends")
     this.lastT = 0;
     v.addEventListener('ended', () => this._atEnd());
-    v.addEventListener('loadedmetadata', () => { if (this.wantStart) this._seekStart(); this.applySettings(); });
+    v.addEventListener('loadedmetadata', () => { if (this.wantStart || this.primed) this._seekStart(); this.applySettings(); });
+  }
+  /** True once there is a picture to show (a new video can take a moment to open). */
+  get ready() { return this.el.readyState >= 2; }
+  // Opens the video and waits on its first frame, paused, so it starts instantly when fired.
+  prime() {
+    this.primed = true; this.ended = false; this.skip = 0;
+    this.el.pause();
+    if (this.el.readyState >= 1) this._seekStart();
   }
   get inPoint() { const d = this.el.duration || 0, a = Math.max(0, Number(this.clip.inPoint) || 0); return d ? Math.min(a, Math.max(0, d - 0.1)) : a; }
   get outPoint() { const d = this.el.duration || Infinity, b = Number(this.clip.outPoint) || 0; return b > 0 ? Math.min(d, Math.max(this.inPoint + 0.1, b)) : d; }
@@ -140,12 +148,18 @@ class VideoSource {
   _seekStart() {
     this.wantStart = false;
     const r = this.clip.resume ? resumeAt.get(this.clip.id) : undefined;
-    const t = r !== undefined && r >= this.inPoint && r < this.outPoint - 0.2 ? r : this.inPoint;
-    try { this.el.currentTime = t; } catch (e) { /* not loaded */ }
+    let t = r !== undefined && r >= this.inPoint && r < this.outPoint - 0.2 ? r : this.inPoint;
+    // catch-up: a video fired late (console / OSC) starts this far in, to line up with where it should be
+    if (this.skip > 0) t = Math.min(t + this.skip * (this.el.playbackRate || 1), Math.max(t, this.outPoint - 0.2));
+    // a video already sitting on its first frame is not sought again (a seek can hold up the start)
+    if (Math.abs(this.el.currentTime - t) > 0.02) { try { this.el.currentTime = t; } catch (e) { /* not loaded */ } }
     this.lastT = t;
   }
-  start() {
+  /** skip: seconds to start into the video (catch-up for a late trigger). */
+  start(skip = 0) {
     this.ended = false;
+    this.primed = false;
+    this.skip = Math.max(0, skip);
     if (this.el.readyState >= 1) this._seekStart(); else this.wantStart = true;
     this.applySettings();
     return this.el.play().catch(() => {
@@ -669,6 +683,9 @@ export class Engine {
     this.order = [];          // layer ids, bottom first
     this.speed = 1;
     this.beatLead = 0; // ms: a BPM clip that starts "on the hit" counts its beat from this long ago (console/network lag)
+    this.videoLead = 0; // ms: a video fired from the console / OSC starts this far in (catch-up)
+    this.remote = false; // true while a console or OSC trigger is being handled
+    this.ready = new Map(); // clip id -> a VideoSource kept open on its first frame, so it starts instantly
     this.master = 1;
     this.blackout = false;
     this.time = 0;
@@ -709,16 +726,46 @@ export class Engine {
     // so when a console fires it on beat 1 the first step lands on beat 1.
     if (startsOnHit(clip)) { beatClock.resync(performance.now() - Math.max(0, this.beatLead || 0)); fadeTime = 0; }
     if (l.transition === 'cut') fadeTime = 0;
-    if (l.live && l.live.clip.id === clip.id) { l.live.source.start(); l.live.ended = false; return; } // retrigger from the top
+    const skip = clip.type === 'video' && this.remote ? Math.max(0, this.videoLead || 0) / 1000 : 0;
+    if (l.live && l.live.clip.id === clip.id) { l.live.source.start(skip); l.live.ended = false; return; } // retrigger from the top
     if (l.prev) this._dispose(l.prev);
     l.prev = l.live;
-    const source = createSource(clip);
+    // a preloaded video is already open on its first frame; anything else is opened now
+    let source = this.ready.get(clip.id);
+    if (source && source.clip.src === clip.src) { this.ready.delete(clip.id); source.clip = clip; } else source = createSource(clip);
     source.setSpeed(this.speed);
-    source.start();
+    source.start(skip);
     l.live = { clip, source };
     l.fadeTime = Math.max(0, fadeTime ?? 1);
     l.fadeStart = performance.now();
-    if (l.fadeTime === 0 && l.prev) { this._dispose(l.prev); l.prev = null; }
+    l.waitSince = l.fadeStart;
+    // a cut: the old clip goes at once, unless the new video has no picture yet (then it stays until it has)
+    if (l.fadeTime === 0 && l.prev && source.ready !== false) { this._dispose(l.prev); l.prev = null; }
+  }
+
+  /**
+   * Keeps these video clips open and waiting on their first frame, so they start the moment they're fired
+   * (from a click, a cue, the console or OSC). Others are closed.
+   */
+  preload(clips) {
+    const want = new Map();
+    for (const c of clips) if (c && c.type === 'video' && c.src && want.size < 24) want.set(c.id, c);
+    const inUse = new Set();
+    for (const l of this.layers.values()) for (const x of [l.live, l.prev]) if (x) inUse.add(x.source);
+    for (const [id, src] of this.ready) {
+      const c = want.get(id);
+      if (!c || c.src !== src.clip.src) { this.ready.delete(id); try { src.dispose(); } catch (e) { /* */ } }
+      else src.clip = c;
+    }
+    for (const [id, c] of want) {
+      if (this.ready.has(id)) continue;
+      // a clip that's playing gets its waiting copy back when it goes off
+      if ([...inUse].some((s) => s.clip.id === id)) continue;
+      const src = createSource(c);
+      src.prime();
+      this.ready.set(id, src);
+    }
+    this.preloadWanted = want;
   }
 
   clear(layerId, fadeTime) {
@@ -742,6 +789,8 @@ export class Engine {
         }
       }
     }
+    const r = this.ready.get(clip.id);
+    if (r) { r.clip = clip; r.prime(); } // new trim points: wait on the new first frame
   }
 
   setSpeed(s) {
@@ -749,7 +798,14 @@ export class Engine {
     for (const l of this.layers.values()) for (const x of [l.live, l.prev]) if (x) x.source.setSpeed(s);
   }
 
-  _dispose(x) { try { x.source.dispose(); } catch (e) { /* ignore */ } }
+  _dispose(x) {
+    const s = x.source, c = s.clip;
+    // a preloaded video goes back to waiting on its first frame instead of being closed
+    if (s instanceof VideoSource && this.preloadWanted?.get(c.id)?.src === c.src && !this.ready.has(c.id)) {
+      try { s.remember(); s.prime(); this.ready.set(c.id, s); return; } catch (e) { /* close it instead */ }
+    }
+    try { s.dispose(); } catch (e) { /* ignore */ }
+  }
 
   _scratch(w, h) {
     if (!this.scratch || this.scratch.width !== w || this.scratch.height !== h) {
@@ -803,6 +859,13 @@ export class Engine {
     const w = this.width, h = this.height;
     ctx.globalAlpha = 1;
     ctx.clearRect(0, 0, w, h);
+    // A video that is still opening has no picture yet: keep showing the old clip, and start the
+    // transition once the first frame is there (never a flash of black). Give up after 3 s.
+    if (l.live && l.prev && l.live.source.ready === false && now - (l.waitSince || 0) < 3000) {
+      this._drawClip(ctx, l.prev, w, h);
+      l.fadeStart = now;
+      return;
+    }
     const fade = l.fadeTime > 0 ? Math.min(1, (now - l.fadeStart) / (l.fadeTime * 1000)) : 1;
     const tr = l.transition;
     const prev = l.prev, live = l.live;

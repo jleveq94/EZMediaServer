@@ -103,6 +103,17 @@ reaching EZ Media Server. To keep it tight on the console side:
   value jumps instead of fading through other clip numbers.
 - Leave the ramp clip's **Start on the hit** on, and set **Beat lag compensation** for the rest of the delay.
 
+**Videos in sync with ProPresenter (or anything else playing the same video):** every video clip in the show is kept
+open and waiting on its first frame, so it starts the moment its cue arrives, and the old picture stays up until the new
+video has a frame (never a flash of black). A cue still takes a little time to get here (ProPresenter → Companion →
+Hog → sACN), so set **Video catch-up (ms)** (Settings → sACN Control Input): a video fired by the console or OSC starts
+that far in, so it catches up with the other copy. Start at 0 and raise it in steps of 25–50 ms until the two match.
+Clicking a clip in EZ Media Server itself always starts it from the top.
+
+For the tightest timing, cut out hops: in the same Companion button that fires the Hog cue, add an **OSC** action that
+sends `/ez/layer/1/clip 3` (layer and clip numbers as in EZ Media Server) straight to this Mac on the OSC port. Then the
+video doesn't wait for the Hog at all, and the lights still follow the Hog.
+
 ---
 
 ## 1. Network (Settings)

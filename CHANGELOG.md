@@ -3,6 +3,14 @@
 Each release's notes are taken from this file when the release is built. Add a `## vX.Y.Z` section before publishing a
 new version on GitHub.
 
+## v1.5.1
+
+**Videos start instantly when the console fires them**
+- Every video clip is now kept open and waiting on its first frame, so it starts the moment its cue arrives, instead
+  of opening the file first. The old picture stays up until the new video has a frame: no flash of black.
+- New **Video catch-up (ms)** (Settings → sACN Control Input): a video fired by the console or OSC starts this far in,
+  so it lines up with the same video playing in ProPresenter. Clicking a clip still starts it from the top.
+
 ## v1.5.0
 
 **Resolume-style features, made simple**

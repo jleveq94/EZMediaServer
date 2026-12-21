@@ -73,7 +73,7 @@ function defaultShow() {
       artnet: { broadcast: '', offset: 1 },
       fps: 40, fade: 1, master: 100, speed: 100, resolution: '960x540', showOverlay: true,
       stage: { width: 12, depth: 8 }, outputDisplay: '', previewMode: 'video', haze: 60,
-      control: { enabled: false, universe: 100, address: 1, cues: false, lead: 0 },
+      control: { enabled: false, universe: 100, address: 1, cues: false, lead: 0, videoLead: 0 },
       osc: { enabled: false, port: 7000 },
       bpm: 120, notes: '', lightDelay: 0,
       cuelist: null,
@@ -1040,6 +1040,7 @@ function renderDeck() {
   }
   updateRemaining();
   renderCuelist();
+  engine.preload(show.clips); // videos wait open on their first frame, so they start instantly
 }
 
 // ---- triggering clips (click modes, start on the beat, previous / next, flash)
@@ -2791,6 +2792,10 @@ let controlSource = '';
 function onControlDmx(m) {
   const c = show.settings.control;
   if (!c.enabled) return;
+  engine.remote = true; // videos fired from here get the catch-up
+  try { handleControlDmx(m, c); } finally { engine.remote = false; }
+}
+function handleControlDmx(m, c) {
   controlSource = m.source;
   controlIn.cues = !!c.cues;
   const actions = controlIn.process(m.data, c.address);
@@ -2879,6 +2884,10 @@ const pctOf = (v) => { const n = Number(v); if (!Number.isFinite(n)) return null
 const intOf = (v) => { const n = Math.round(Number(v)); return Number.isFinite(n) ? n : null; };
 function onOsc(m) {
   if (!show.settings.osc.enabled) return;
+  engine.remote = true; // videos fired from here get the catch-up
+  try { handleOsc(m); } finally { engine.remote = false; }
+}
+function handleOsc(m) {
   let path = String(m.address || '').toLowerCase().replace(/\/+$/, '');
   if (path.startsWith('/ez/') || path === '/ez') path = path.slice(3);
   const seg = path.split('/').filter(Boolean);
@@ -3001,8 +3010,10 @@ function bindControlSettings() {
   $('#ctlAddress').value = c.address;
   $('#ctlCues').checked = !!c.cues;
   $('#ctlLead').value = c.lead || 0;
+  $('#ctlVideoLead').value = c.videoLead || 0;
   const commit = () => {
     engine.beatLead = Number(c.lead) || 0;
+    engine.videoLead = Number(c.videoLead) || 0;
     controlIn.reset();
     controlIn.cues = !!c.cues;
     const count = controlChannelCount(c.cues);
@@ -3018,6 +3029,7 @@ function bindControlSettings() {
   $('#ctlAddress').onchange = (e) => { c.address = Math.max(1, Math.min(512 - controlChannelCount(c.cues) + 1, Number(e.target.value) || 1)); e.target.value = c.address; commit(); };
   $('#ctlCues').onchange = (e) => { c.cues = e.target.checked; commit(); };
   $('#ctlLead').onchange = (e) => { c.lead = Math.max(0, Math.min(1000, Math.round(Number(e.target.value) || 0))); e.target.value = c.lead; commit(); };
+  $('#ctlVideoLead').onchange = (e) => { c.videoLead = Math.max(0, Math.min(2000, Math.round(Number(e.target.value) || 0))); e.target.value = c.videoLead; commit(); };
   commit();
 }
 
